@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
 sealed class SyncResult {
-    data class Success(val schedule: CachedSchedule) : SyncResult()
+    data class Success(val schedule: CachedSchedule, val note: String? = null) : SyncResult()
     data class Failure(val code: String, val message: String) : SyncResult()
 }
 
@@ -116,39 +116,34 @@ class SchoolSyncClient(
                 signKey = secretKey
             )
             val semObj = JSONObject(semRaw)
-            val semesterId = identifierOf(semObj.get("cur_semester_id"))
-            val semesters = semObj.getJSONArray("semesters")
-            var selected: JSONObject? = null
-            for (i in 0 until semesters.length()) {
-                val item = semesters.getJSONObject(i)
-                if (identifierOf(item.get("id")) == semesterId) {
-                    selected = item
-                }
-            }
-            if (selected == null || selected.optInt("week_start_day", 0) != 1) {
-                throw SyncException("data", "未找到以星期一起始的当前学期信息。")
-            }
+            val today = LocalDate.now()
+            val selectedCandidate = selectActiveSemester(semObj, today)
+                ?: throw SyncException("data", "未在教务系统中找到可用的学期信息。")
+            val selected = selectedCandidate.raw
+            val semesterId = selectedCandidate.id
 
-            val startDateStr = creds.semesterStartDate.ifBlank { selected.getString("start_date") }
-            val endDateStr = selected.getString("end_date")
-            val startDate = ScheduleParser.parseMonday(startDateStr)
-            val endDate = ScheduleParser.parseDateOnly(endDateStr)
-            val spanDays = ChronoUnit.DAYS.between(startDate, endDate)
+            val rawStartDate = selectedCandidate.startDate
+            val rawEndDate = selectedCandidate.endDate
+            var startDate = rawStartDate?.let { ScheduleParser.alignToMonday(it) }
+            val queryStart = startDate ?: ScheduleParser.alignToMonday(today.minusWeeks(4))
+            val queryEnd = rawEndDate ?: queryStart.plusWeeks(22)
+
+            val spanDays = ChronoUnit.DAYS.between(queryStart, queryEnd)
             if (spanDays < 0 || spanDays >= 378) {
                 throw SyncException("data", "学期起止日期范围异常。")
             }
 
             val allRows = mutableListOf<JSONObject>()
-            var cursor = startDate
-            while (!cursor.isAfter(endDate)) {
-                val weekNum = (ChronoUnit.DAYS.between(startDate, cursor) / 7L).toInt() + 1
+            var cursor = queryStart
+            while (!cursor.isAfter(queryEnd)) {
+                val weekNum = (ChronoUnit.DAYS.between(queryStart, cursor) / 7L).toInt() + 1
                 currentStage = "读取第 $weekNum 周课表"
                 onProgress(currentStage)
 
-                if (cursor != startDate) {
+                if (cursor != queryStart) {
                     delay(300L)
                 }
-                val weekEnd = minOfDate(cursor.plusDays(6), endDate)
+                val weekEnd = minOfDate(cursor.plusDays(6), queryEnd)
                 val weekRaw = apiCall(
                     path = "/student/course/schedule/get-course-tables",
                     params = mapOf(
@@ -175,18 +170,39 @@ class SchoolSyncClient(
                 cursor = cursor.plusDays(7)
             }
 
+            // Cross-semester / vacation protection: never overwrite valid local cache with an empty schedule
+            if (allRows.isEmpty() && repository.hasUserCache()) {
+                val existing = repository.loadSchedule()
+                if (existing.schedule.courses.isNotEmpty()) {
+                    return@withContext SyncResult.Success(
+                        schedule = existing,
+                        note = "当前学期暂未发布课表（可能处于寒暑假），已保留本地有效课表。"
+                    )
+                }
+            }
+
+            if (startDate == null) {
+                startDate = ScheduleParser.inferSemesterMondayFromRows(allRows)
+                    ?: ScheduleParser.alignToMonday(today)
+            }
+            val effectiveStartStr = startDate.format(DateTimeFormatter.ISO_LOCAL_DATE)
+            val effectiveEndDate = rawEndDate ?: startDate.plusWeeks(22)
+            val effectiveEndStr = effectiveEndDate.format(DateTimeFormatter.ISO_LOCAL_DATE)
+
             currentStage = "解析并写入本地缓存"
             onProgress(currentStage)
 
             val normalizedRoot = normalize(
                 semesterId = semesterId,
                 semesterCode = selected.optString("code", ""),
-                startDateStr = startDateStr,
-                endDateStr = endDateStr,
+                startDateStr = effectiveStartStr,
+                endDateStr = effectiveEndStr,
                 startDate = startDate,
-                endDate = endDate,
+                endDate = effectiveEndDate,
                 rows = allRows
             )
+            // Keep full semester metadata from get-semester for diagnostics and cross-semester traceability
+            normalizedRoot.put("semesterMeta", selected)
 
             // Preserve existing overrides & periods if a local user cache already exists
             var existingRawOverrides: String? = null
@@ -564,6 +580,61 @@ class SchoolSyncClient(
     }
 
     private fun minOfDate(a: LocalDate, b: LocalDate): LocalDate = if (a.isBefore(b)) a else b
+
+    private data class SemesterCandidate(
+        val id: String,
+        val raw: JSONObject,
+        val startDate: LocalDate?,
+        val endDate: LocalDate?,
+        val isMarkedCurrent: Boolean
+    )
+
+    private fun selectActiveSemester(semObj: JSONObject, today: LocalDate): SemesterCandidate? {
+        val curId = runCatching { identifierOf(semObj.opt("cur_semester_id")) }.getOrNull()
+        val arr = semObj.optJSONArray("semesters") ?: return null
+        val candidates = mutableListOf<SemesterCandidate>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val id = runCatching { identifierOf(item.opt("id")) }.getOrNull() ?: continue
+            val start = extractDateField(item, "start_date", "startDate", "begin_date", "beginDate")
+            val end = extractDateField(item, "end_date", "endDate")
+            val markedCurrent = (curId != null && id == curId) ||
+                item.optBoolean("current", false) ||
+                item.optBoolean("is_current", false) ||
+                item.optBoolean("isCurrent", false)
+            candidates.add(SemesterCandidate(id, item, start, end, markedCurrent))
+        }
+        if (candidates.isEmpty()) return null
+
+        // 1. Prefer a semester containing today's date (tie-break by markedCurrent)
+        val containingToday = candidates.filter { c ->
+            c.startDate != null && c.endDate != null && !today.isBefore(c.startDate) && !today.isAfter(c.endDate)
+        }
+        if (containingToday.isNotEmpty()) {
+            return containingToday.firstOrNull { it.isMarkedCurrent } ?: containingToday.last()
+        }
+
+        // 2. Otherwise prefer the semester explicitly marked current by the school API
+        candidates.firstOrNull { it.isMarkedCurrent }?.let { return it }
+
+        // 3. Vacation fallback: most recent semester that has already started, else nearest upcoming
+        val pastOrStarted = candidates.filter { it.startDate != null && !it.startDate.isAfter(today) }
+            .maxByOrNull { it.startDate!! }
+        if (pastOrStarted != null) return pastOrStarted
+
+        return candidates.filter { it.startDate != null }.minByOrNull { it.startDate!! } ?: candidates.last()
+    }
+
+    private fun extractDateField(obj: JSONObject, vararg keys: String): LocalDate? {
+        for (k in keys) {
+            if (obj.has(k) && !obj.isNull(k)) {
+                val raw = obj.optString(k, "").trim().take(10)
+                val parsed = runCatching { ScheduleParser.parseDateOnly(raw) }.getOrNull()
+                if (parsed != null) return parsed
+            }
+        }
+        return null
+    }
 
     companion object {
         private const val AUTH = "https://hscas.hstc.edu.cn"

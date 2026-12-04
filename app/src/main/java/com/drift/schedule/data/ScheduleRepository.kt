@@ -71,26 +71,44 @@ class ScheduleRepository(private val context: Context) {
 
     fun updateSemesterStartDate(newMonday: String): Result<CachedSchedule> {
         return runCatching {
-            ScheduleParser.parseMonday(newMonday)
+            val aligned = ScheduleParser.parseAndAlignMonday(newMonday)
+                .format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE)
             val current = loadSchedule()
             val root = JSONObject(current.rawJson)
             val updatedText = if (root.has("semesterStartDate")) {
                 val overridesObj = root.optJSONObject("overrides") ?: JSONObject()
-                overridesObj.put("semesterStartDate", newMonday)
+                overridesObj.put("semesterStartDate", aligned)
                 root.put("overrides", overridesObj)
                 var raw = current.rawOverrides
                 if (raw != null && raw.trimStart().startsWith("{")) {
-                    raw = ScheduleParser.setRawMember(raw, "semesterStartDate", JSONObject.quote(newMonday))
+                    raw = ScheduleParser.setRawMember(raw, "semesterStartDate", JSONObject.quote(aligned))
                     ScheduleParser.setRawMember(root.toString(), "overrides", raw)
                 } else {
                     root.toString()
                 }
             } else {
-                root.put("semester_start", newMonday)
+                root.put("semester_start", aligned)
                 root.toString()
             }
             saveJson(updatedText).getOrThrow()
         }
+    }
+
+    fun clearSemesterStartOverride(): Result<CachedSchedule> {
+        return runCatching {
+            val current = loadSchedule()
+            val cleaned = ScheduleParser.removeOverrideSemesterStart(current.rawJson)
+            saveJson(cleaned).getOrThrow()
+        }
+    }
+
+    fun hasSemesterStartOverride(): Boolean {
+        if (!cacheFile.exists()) return false
+        return runCatching {
+            val root = JSONObject(cacheFile.readText(Charsets.UTF_8))
+            val overrides = root.optJSONObject("overrides")
+            overrides != null && overrides.has("semesterStartDate") && !overrides.isNull("semesterStartDate")
+        }.getOrDefault(false)
     }
 
     fun clearUserCache() {

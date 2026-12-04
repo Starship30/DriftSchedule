@@ -44,6 +44,7 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import com.drift.schedule.MainActivity
 import com.drift.schedule.R
+import com.drift.schedule.data.AppPreferences
 import com.drift.schedule.data.CachedSchedule
 import com.drift.schedule.data.CourseEvent
 import com.drift.schedule.data.ScheduleRepository
@@ -66,6 +67,7 @@ class DriftScheduleWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         // Strictly offline read from local JSON cache (or built-in default sample)
         val cached = ScheduleRepository(context).loadSchedule()
+        val liquidGlassEnabled = AppPreferences(context).liquidGlassEnabled
         val now = LocalDateTime.now()
         val view = computeWidgetView(cached.schedule, now)
 
@@ -73,7 +75,8 @@ class DriftScheduleWidget : GlanceAppWidget() {
             DriftWidgetContent(
                 cached = cached,
                 view = view,
-                now = now
+                now = now,
+                liquidGlassEnabled = liquidGlassEnabled
             )
         }
     }
@@ -93,7 +96,8 @@ class RefreshWidgetAction : ActionCallback {
 private fun DriftWidgetContent(
     cached: CachedSchedule,
     view: WidgetDayView,
-    now: LocalDateTime
+    now: LocalDateTime,
+    liquidGlassEnabled: Boolean
 ) {
     val context = LocalContext.current
     val size = LocalSize.current
@@ -106,7 +110,8 @@ private fun DriftWidgetContent(
         widthDp = size.width.value,
         heightDp = size.height.value,
         cornerRadiusDp = cornerRadius.value,
-        isDark = isDark
+        isDark = isDark,
+        liquidGlassEnabled = liquidGlassEnabled
     )
 
     val primaryColor = DayNightColorProvider(

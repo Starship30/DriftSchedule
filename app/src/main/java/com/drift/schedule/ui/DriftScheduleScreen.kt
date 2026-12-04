@@ -25,8 +25,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -51,11 +53,14 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,11 +77,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.drift.schedule.data.AccountCredentials
 import com.drift.schedule.data.CourseEvent
 import com.drift.schedule.data.weekdayChinese
+import com.drift.schedule.ui.theme.LiquidGlassSupport
 import com.drift.schedule.ui.theme.LocalGlassPalette
+import com.drift.schedule.ui.theme.liquidGlassSurface
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -85,6 +94,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
+
+private val LocalLiquidGlassEnabled = compositionLocalOf { true }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,6 +106,11 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
 
     var showJsonSheet by remember { mutableStateOf(false) }
     var showAccountSheet by remember { mutableStateOf(false) }
+
+    // Silent foreground startup sync (>20 min cooldown, non-blocking)
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        viewModel.triggerSilentStartupSyncIfNeeded()
+    }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -122,6 +138,7 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
     val weekDays = remember(weekStart) { (0L..6L).map { weekStart.plusDays(it) } }
     val dayCourses = remember(schedule, state.selectedDate) { schedule.eventsOn(state.selectedDate) }
 
+    CompositionLocalProvider(LocalLiquidGlassEnabled provides state.liquidGlassEnabled) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -509,6 +526,7 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
             }
         }
     }
+    }
 
     if (showJsonSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -537,10 +555,22 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
             onDismissRequest = { showAccountSheet = false },
             sheetState = sheetState
         ) {
-            AccountSyncSheetContent(
+            SettingsSheetContent(
                 credentials = state.credentials,
-                onSaveAndSync = { user, pass, start ->
-                    viewModel.saveAccountAndSync(user, pass, start) {
+                liquidGlassEnabled = state.liquidGlassEnabled,
+                currentSemesterStart = schedule.semesterStart.toString(),
+                hasManualOverride = state.hasManualSemesterStartOverride,
+                onToggleLiquidGlass = { enabled ->
+                    viewModel.setLiquidGlassEnabled(enabled)
+                },
+                onSaveSemesterStartOverride = { dateStr ->
+                    viewModel.setManualSemesterStartOverride(dateStr)
+                },
+                onRestoreAutoSemesterStart = {
+                    viewModel.clearManualSemesterStartOverride()
+                },
+                onSaveAndSync = { user, pass ->
+                    viewModel.saveAccountAndSync(user, pass) {
                         showAccountSheet = false
                     }
                 },
@@ -679,24 +709,13 @@ private fun GlassCard(
     cornerRadius: androidx.compose.ui.unit.Dp = 20.dp,
     content: @Composable () -> Unit
 ) {
-    val palette = LocalGlassPalette.current
-    val shape = RoundedCornerShape(cornerRadius)
-    val fillBrush = Brush.linearGradient(
-        colors = if (highlighted) {
-            listOf(palette.glassHighlightTop, palette.glassHighlightBottom)
-        } else {
-            listOf(palette.glassSurfaceTop, palette.glassSurfaceBottom)
-        }
-    )
-    val borderBrush = Brush.linearGradient(
-        colors = listOf(palette.glassBorderStart, palette.glassBorderEnd)
-    )
-
+    val liquidGlassEnabled = LocalLiquidGlassEnabled.current
     Box(
-        modifier = modifier
-            .clip(shape)
-            .background(fillBrush)
-            .border(BorderStroke(1.dp, borderBrush), shape)
+        modifier = modifier.liquidGlassSurface(
+            enabled = liquidGlassEnabled,
+            highlighted = highlighted,
+            cornerRadius = cornerRadius
+        )
     ) {
         content()
     }
@@ -818,34 +837,144 @@ private fun JsonImportSheetContent(
 }
 
 @Composable
-private fun AccountSyncSheetContent(
+private fun SettingsSheetContent(
     credentials: AccountCredentials,
-    onSaveAndSync: (String, String, String) -> Unit,
+    liquidGlassEnabled: Boolean,
+    currentSemesterStart: String,
+    hasManualOverride: Boolean,
+    onToggleLiquidGlass: (Boolean) -> Unit,
+    onSaveSemesterStartOverride: (String) -> Unit,
+    onRestoreAutoSemesterStart: () -> Unit,
+    onSaveAndSync: (String, String) -> Unit,
     onClearAll: () -> Unit
 ) {
+    val palette = LocalGlassPalette.current
     var username by remember(credentials) { mutableStateOf(credentials.username) }
     var password by remember { mutableStateOf("") }
-    var startDate by remember(credentials) { mutableStateOf(credentials.semesterStartDate) }
+    var startDateInput by remember(currentSemesterStart) { mutableStateOf(currentSemesterStart) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 8.dp)
     ) {
+        // 1. Appearance: Liquid Glass Switch
         Text(
-            text = "校内教务同步",
+            text = "外观与液态玻璃",
             fontSize = 18.sp,
             fontWeight = FontWeight.SemiBold
         )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = "凭证使用 Android EncryptedSharedPreferences 加密存储于本机。密码留空可沿用已保存密码；开学基准日须为第一周星期一。",
-            fontSize = 13.sp,
-            color = LocalGlassPalette.current.textSecondary
-        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "液态玻璃效果",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                val glassHint = when {
+                    !LiquidGlassSupport.isAgslSupported ->
+                        "需 Android 13+（API 33+）支持实时 AGSL 折射，当前系统已自动平滑降级为半透明磨砂；开关仍同步控制小组件玻璃质感。"
+                    liquidGlassEnabled ->
+                        "已开启 Android 13+ AGSL 折射、色散与高光；桌面小组件同步启用增强玻璃质感。"
+                    else ->
+                        "已关闭，App 与桌面小组件均切换为简洁半透明磨砂样式。"
+                }
+                Text(
+                    text = glassHint,
+                    fontSize = 12.sp,
+                    color = palette.textSecondary
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+                checked = liquidGlassEnabled,
+                onCheckedChange = onToggleLiquidGlass
+            )
+        }
 
         Spacer(modifier = Modifier.height(14.dp))
+        HorizontalDivider()
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // 2. Semester Start Monday (Auto-detected + Manual Override)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "学期首周周一",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(palette.accentSoft)
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = if (hasManualOverride) "手动覆写" else "自动识别",
+                    color = palette.accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "同步时将自动读取教务学期并对齐至第 1 周周一；如需微调可手动覆写（写入 overrides.semesterStartDate）。",
+            fontSize = 12.sp,
+            color = palette.textSecondary
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = startDateInput,
+                onValueChange = { startDateInput = it },
+                label = { Text("YYYY-MM-DD") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            FilledTonalButton(onClick = { onSaveSemesterStartOverride(startDateInput) }) {
+                Text("覆写")
+            }
+        }
+        if (hasManualOverride) {
+            TextButton(
+                onClick = onRestoreAutoSemesterStart,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+            ) {
+                Text("恢复自动识别", fontSize = 12.sp)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+        HorizontalDivider()
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // 3. School Account Sync
+        Text(
+            text = "校内教务同步",
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "凭证使用 EncryptedSharedPreferences 加密保存。已配置账号后，每次打开 App（距上次同步超过 20 分钟）与每日凌晨 03:30 将在联网时自动静默同步并刷新小组件。",
+            fontSize = 12.sp,
+            color = palette.textSecondary
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
 
         OutlinedTextField(
             value = username,
@@ -866,26 +995,16 @@ private fun AccountSyncSheetContent(
             modifier = Modifier.fillMaxWidth()
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        OutlinedTextField(
-            value = startDate,
-            onValueChange = { startDate = it },
-            label = { Text("开学基准日（第一周周一，YYYY-MM-DD）") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         Button(
-            onClick = { onSaveAndSync(username, password, startDate) },
+            onClick = { onSaveAndSync(username, password) },
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("保存并立即同步")
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         TextButton(
             onClick = onClearAll,
@@ -893,9 +1012,9 @@ private fun AccountSyncSheetContent(
         ) {
             Text(
                 text = "清除本地凭证与课表缓存",
-                color = LocalGlassPalette.current.danger
+                color = palette.danger
             )
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
     }
 }

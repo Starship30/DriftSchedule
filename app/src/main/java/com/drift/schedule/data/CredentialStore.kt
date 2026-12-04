@@ -11,7 +11,7 @@ data class AccountCredentials(
     val semesterStartDate: String
 ) {
     val isConfigured: Boolean
-        get() = username.isNotBlank() && password.isNotBlank() && semesterStartDate.isNotBlank()
+        get() = username.isNotBlank() && password.isNotBlank()
 }
 
 class CredentialStore(context: Context) {

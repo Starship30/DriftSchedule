@@ -2,17 +2,24 @@ package com.drift.schedule.widget
 
 import android.content.Context
 import androidx.glance.appwidget.updateAll
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.drift.schedule.data.AppPreferences
+import com.drift.schedule.data.CredentialStore
 import com.drift.schedule.data.ScheduleRepository
+import com.drift.schedule.data.SchoolSyncClient
+import com.drift.schedule.data.SyncResult
 import com.drift.schedule.data.nextTransitionTime
 import java.time.Duration
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.util.concurrent.TimeUnit
 
 /**
@@ -55,10 +62,45 @@ class TransitionRefreshWorker(
     }
 }
 
+/**
+ * Daily early-morning (~03:30) background sync worker (requires network).
+ * Pulls latest schedule if credentials are configured, then redraws the widget.
+ */
+class DailyAutoSyncWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val context = applicationContext
+        val credStore = CredentialStore(context)
+        val appPrefs = AppPreferences(context)
+        val repo = ScheduleRepository(context)
+
+        if (credStore.getCredentials().isConfigured && !credStore.authBlocked) {
+            val syncClient = SchoolSyncClient(credStore, repo)
+            val result = syncClient.synchronize(manual = false)
+            if (result is SyncResult.Success) {
+                appPrefs.lastAutoSyncMillis = System.currentTimeMillis()
+            }
+        }
+
+        return runCatching {
+            DriftScheduleWidget().updateAll(context)
+            WidgetRefreshScheduler.scheduleNextTransition(context)
+            Result.success()
+        }.getOrElse {
+            Result.retry()
+        }
+    }
+}
+
 object WidgetRefreshScheduler {
 
     private const val DAILY_WORK_NAME = "drift_schedule_daily_fallback"
+    private const val DAILY_AUTO_SYNC_WORK_NAME = "drift_schedule_daily_auto_sync"
     private const val TRANSITION_WORK_NAME = "drift_schedule_next_transition"
+    private val TARGET_SYNC_TIME: LocalTime = LocalTime.of(3, 30)
 
     fun scheduleDailyFallback(context: Context) {
         val request = PeriodicWorkRequestBuilder<DailyScheduleRefreshWorker>(
@@ -66,6 +108,32 @@ object WidgetRefreshScheduler {
         ).build()
         WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
             DAILY_WORK_NAME,
+            ExistingPeriodicWorkPolicy.KEEP,
+            request
+        )
+    }
+
+    fun scheduleDailyEarlyMorningSync(context: Context) {
+        val now = LocalDateTime.now()
+        var target = now.toLocalDate().atTime(TARGET_SYNC_TIME)
+        if (!target.isAfter(now.plusMinutes(1))) {
+            target = target.plusDays(1)
+        }
+        val initialDelayMs = Duration.between(now, target).toMillis().coerceAtLeast(60_000L)
+
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+
+        val request = PeriodicWorkRequestBuilder<DailyAutoSyncWorker>(
+            24, TimeUnit.HOURS
+        )
+            .setInitialDelay(initialDelayMs, TimeUnit.MILLISECONDS)
+            .setConstraints(constraints)
+            .build()
+
+        WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
+            DAILY_AUTO_SYNC_WORK_NAME,
             ExistingPeriodicWorkPolicy.KEEP,
             request
         )
@@ -93,6 +161,7 @@ object WidgetRefreshScheduler {
         val appContext = context.applicationContext
         DriftScheduleWidget().updateAll(appContext)
         scheduleDailyFallback(appContext)
+        scheduleDailyEarlyMorningSync(appContext)
         scheduleNextTransition(appContext)
     }
 

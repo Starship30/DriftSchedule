@@ -6,6 +6,7 @@ import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.time.temporal.TemporalAdjusters
 
 object ScheduleParser {
 
@@ -28,10 +29,55 @@ object ScheduleParser {
         return date
     }
 
+    fun alignToMonday(date: LocalDate): LocalDate {
+        return date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+    }
+
     fun parseMonday(text: String): LocalDate {
         val date = parseDateOnly(text)
         require(date.dayOfWeek == DayOfWeek.MONDAY) { "开学基准日必须是星期一：$text" }
         return date
+    }
+
+    fun parseAndAlignMonday(text: String): LocalDate {
+        return alignToMonday(parseDateOnly(text.trim().take(10)))
+    }
+
+    /**
+     * Infers Week 1 Monday from course rows that contain concrete `date` plus `weeks`/`weekstate`
+     * when the semester API did not supply a start date.
+     */
+    fun inferSemesterMondayFromRows(rows: List<JSONObject>): LocalDate? {
+        for (row in rows) {
+            val dateStr = row.optString("date", "").trim().take(10)
+            if (!DATE_REGEX.matches(dateStr)) continue
+            val rowDate = runCatching { parseDateOnly(dateStr) }.getOrNull() ?: continue
+            val weeksRaw = row.opt("weeks") ?: row.opt("weekstate") ?: continue
+            val parsedWeeks = runCatching { parseWeeks(weeksRaw, remote = true) }.getOrNull()
+            if (parsedWeeks != null && parsedWeeks.size == 1) {
+                val weekNum = parsedWeeks.first()
+                return alignToMonday(rowDate.minusWeeks((weekNum - 1).toLong()))
+            }
+        }
+        // Fallback: use earliest row date and its first listed week
+        val earliest = rows.mapNotNull { row ->
+            val dateStr = row.optString("date", "").trim().take(10)
+            val d = runCatching { parseDateOnly(dateStr) }.getOrNull() ?: return@mapNotNull null
+            val w = runCatching {
+                parseWeeks(row.opt("weeks") ?: row.opt("weekstate"), remote = true).firstOrNull()
+            }.getOrNull() ?: 1
+            d to w
+        }.minByOrNull { it.first }
+        return earliest?.let { (d, w) -> alignToMonday(d.minusWeeks((w - 1).toLong())) }
+    }
+
+    fun removeOverrideSemesterStart(rawJson: String): String {
+        val root = JSONObject(rawJson)
+        val overrides = root.optJSONObject("overrides") ?: return rawJson
+        if (!overrides.has("semesterStartDate")) return rawJson
+        overrides.remove("semesterStartDate")
+        root.put("overrides", overrides)
+        return root.toString()
     }
 
     fun parseMinutes(text: String): Int {
@@ -107,7 +153,7 @@ object ScheduleParser {
         } else {
             root.getString("semester_start")
         }
-        val start = parseMonday(startStr)
+        val start = parseAndAlignMonday(startStr)
 
         val baseCourses = root.getJSONArray("courses")
         require(baseCourses.length() <= 300) { "课程数量超出上限" }

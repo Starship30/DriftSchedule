@@ -7,6 +7,7 @@ class DriftScheduleApp : Application() {
     override fun onCreate() {
         super.onCreate()
         WidgetRefreshScheduler.scheduleDailyFallback(this)
+        WidgetRefreshScheduler.scheduleDailyEarlyMorningSync(this)
         WidgetRefreshScheduler.scheduleNextTransition(this)
     }
 }
