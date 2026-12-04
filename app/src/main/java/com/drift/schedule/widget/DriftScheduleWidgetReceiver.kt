@@ -10,11 +10,7 @@ class DriftScheduleWidgetReceiver : GlanceAppWidgetReceiver() {
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
         WidgetRefreshScheduler.scheduleDailyFallback(context)
+        WidgetRefreshScheduler.scheduleDailyEarlyMorningSync(context)
         WidgetRefreshScheduler.scheduleNextTransition(context)
-    }
-
-    override fun onDisabled(context: Context) {
-        super.onDisabled(context)
-        WidgetRefreshScheduler.cancelAll(context)
     }
 }

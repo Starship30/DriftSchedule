@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DriftSchedule</string>
-    <string name="widget_name">DriftSchedule 课表</string>
-    <string name="widget_description">液态玻璃风格 4×2 校内课表小组件，离线展示今日剩余课程与明日预告。</string>
+    <string name="widget_2x2_name">DriftSchedule 2×2 极简</string>
+    <string name="widget_2x2_description">极简 2×2 课表卡片，仅展示当前或下一节课程，无课自动切换明日首节。</string>
+    <string name="widget_name">DriftSchedule 4×2 标准</string>
+    <string name="widget_description">标准 4×2 课表卡片，离线展示今日剩余课程（最多 3 节）与明日预告。</string>
+    <string name="widget_4x4_name">DriftSchedule 4×4 全览</string>
+    <string name="widget_4x4_description">全览 4×4 课表卡片，可滑动查看当日全部课程并在底部预览明日首节。</string>
 </resources>

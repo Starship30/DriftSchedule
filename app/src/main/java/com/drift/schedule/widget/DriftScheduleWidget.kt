@@ -27,7 +27,6 @@ import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.color.ColorProvider as DayNightColorProvider
 import androidx.glance.layout.Alignment
-import androidx.glance.unit.ColorProvider
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
 import androidx.glance.layout.ContentScale
@@ -42,6 +41,7 @@ import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
+import androidx.glance.unit.ColorProvider
 import com.drift.schedule.MainActivity
 import com.drift.schedule.R
 import com.drift.schedule.data.AppPreferences
@@ -54,6 +54,20 @@ import com.drift.schedule.data.weekdayChinese
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
 
+internal object IosWidgetColors {
+    val primary = DayNightColorProvider(day = Color(0xFF000000), night = Color(0xFFFFFFFF))
+    val secondary = DayNightColorProvider(day = Color(0xFF6C6C70), night = Color(0xFF98989F))
+    val tertiary = DayNightColorProvider(day = Color(0xFF8E8E93), night = Color(0xFF636366))
+    val accent = DayNightColorProvider(day = Color(0xFF0A84FF), night = Color(0xFF0A84FF))
+    val focusRowBg = DayNightColorProvider(day = Color(0x0D000000), night = Color(0x17FFFFFF))
+    val mutedBar = DayNightColorProvider(day = Color(0x33000000), night = Color(0x38FFFFFF))
+    val refreshChipBg = DayNightColorProvider(day = Color(0x0D000000), night = Color(0x18FFFFFF))
+}
+
+/**
+ * 4x2 Standard Widget: shows today's remaining courses (up to 3, "+N 节" if more)
+ * or automatically switches to tomorrow's preview when today is done/free.
+ */
 class DriftScheduleWidget : GlanceAppWidget() {
 
     override val sizeMode: SizeMode = SizeMode.Responsive(
@@ -65,14 +79,13 @@ class DriftScheduleWidget : GlanceAppWidget() {
     )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        // Strictly offline read from local JSON cache (or built-in default sample)
         val cached = ScheduleRepository(context).loadSchedule()
         val liquidGlassEnabled = AppPreferences(context).liquidGlassEnabled
         val now = LocalDateTime.now()
         val view = computeWidgetView(cached.schedule, now)
 
         provideContent {
-            DriftWidgetContent(
+            DriftWidget4x2Content(
                 cached = cached,
                 view = view,
                 now = now,
@@ -93,7 +106,7 @@ class RefreshWidgetAction : ActionCallback {
 }
 
 @Composable
-private fun DriftWidgetContent(
+private fun DriftWidget4x2Content(
     cached: CachedSchedule,
     view: WidgetDayView,
     now: LocalDateTime,
@@ -114,27 +127,6 @@ private fun DriftWidgetContent(
         liquidGlassEnabled = liquidGlassEnabled
     )
 
-    val primaryColor = DayNightColorProvider(
-        day = Color(0xFF17243B),
-        night = Color(0xFFF4F7FF)
-    )
-    val secondaryColor = DayNightColorProvider(
-        day = Color(0xFF5F6E85),
-        night = Color(0xFFA8B6CC)
-    )
-    val accentColor = DayNightColorProvider(
-        day = Color(0xFF2B69DF),
-        night = Color(0xFF88B1FF)
-    )
-    val focusRowBg = DayNightColorProvider(
-        day = Color(0xA6FFFFFF),
-        night = Color(0x269EBEF2)
-    )
-    val mutedBarColor = DayNightColorProvider(
-        day = Color(0x8865738A),
-        night = Color(0x88A8B6CC)
-    )
-
     val compact = size.height < 135.dp
 
     Box(
@@ -144,7 +136,6 @@ private fun DriftWidgetContent(
             .cornerRadius(cornerRadius)
             .clickable(actionStartActivity<MainActivity>())
     ) {
-        // Liquid Glass translucent Canvas background
         Image(
             provider = ImageProvider(bgBitmap),
             contentDescription = null,
@@ -160,7 +151,7 @@ private fun DriftWidgetContent(
                     vertical = if (compact) 9.dp else 11.dp
                 )
         ) {
-            // Header Row: Date / Week + Remaining status + corner refresh button
+            // Header Row
             Row(
                 modifier = GlanceModifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -172,7 +163,7 @@ private fun DriftWidgetContent(
                 Text(
                     text = titleText,
                     style = TextStyle(
-                        color = primaryColor,
+                        color = IosWidgetColors.primary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     ),
@@ -185,7 +176,7 @@ private fun DriftWidgetContent(
                 Text(
                     text = view.statusText,
                     style = TextStyle(
-                        color = secondaryColor,
+                        color = IosWidgetColors.secondary,
                         fontSize = 10.sp
                     ),
                     maxLines = 1
@@ -193,19 +184,18 @@ private fun DriftWidgetContent(
 
                 Spacer(modifier = GlanceModifier.width(6.dp))
 
-                // Corner tap target for instant offline re-render
                 Box(
                     modifier = GlanceModifier
                         .size(22.dp)
                         .cornerRadius(11.dp)
-                        .background(focusRowBg)
+                        .background(IosWidgetColors.refreshChipBg)
                         .clickable(actionRunCallback<RefreshWidgetAction>()),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
                         provider = ImageProvider(R.drawable.ic_widget_refresh),
                         contentDescription = "刷新小组件",
-                        colorFilter = ColorFilter.tint(secondaryColor),
+                        colorFilter = ColorFilter.tint(IosWidgetColors.secondary),
                         modifier = GlanceModifier.size(13.dp)
                     )
                 }
@@ -213,7 +203,6 @@ private fun DriftWidgetContent(
 
             Spacer(modifier = GlanceModifier.height(if (compact) 5.dp else 7.dp))
 
-            // Main Course List (max 3 items)
             val courses = view.courses
             if (courses.isEmpty()) {
                 Column(
@@ -225,7 +214,7 @@ private fun DriftWidgetContent(
                     Text(
                         text = "明日也无课，好好休息",
                         style = TextStyle(
-                            color = primaryColor,
+                            color = IosWidgetColors.primary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
                         ),
@@ -235,7 +224,7 @@ private fun DriftWidgetContent(
                     Text(
                         text = "留一点时间，给自己。",
                         style = TextStyle(
-                            color = secondaryColor,
+                            color = IosWidgetColors.secondary,
                             fontSize = 11.sp
                         ),
                         maxLines = 1
@@ -257,12 +246,7 @@ private fun DriftWidgetContent(
                             isFocus = isFocus,
                             isTomorrow = view.isTomorrow,
                             now = now,
-                            compact = compact,
-                            primaryColor = primaryColor,
-                            secondaryColor = secondaryColor,
-                            accentColor = accentColor,
-                            mutedBarColor = mutedBarColor,
-                            focusRowBg = focusRowBg
+                            compact = compact
                         )
                         if (index < minOf(courses.size, 3) - 1) {
                             Spacer(modifier = GlanceModifier.height(if (compact) 2.dp else 3.dp))
@@ -271,9 +255,7 @@ private fun DriftWidgetContent(
                 }
             }
 
-            // Footer Row: +N 节 overflow indicator & offline/demo hint
             val extraCount = (courses.size - 3).coerceAtLeast(0)
-            val footerHint = if (cached.isDemo) "示例数据 · 离线" else "离线缓存"
             if (extraCount > 0 || cached.isDemo) {
                 Row(
                     modifier = GlanceModifier.fillMaxWidth(),
@@ -283,7 +265,7 @@ private fun DriftWidgetContent(
                         Text(
                             text = "+$extraCount 节",
                             style = TextStyle(
-                                color = secondaryColor,
+                                color = IosWidgetColors.secondary,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Medium
                             ),
@@ -291,14 +273,16 @@ private fun DriftWidgetContent(
                         )
                     }
                     Spacer(modifier = GlanceModifier.defaultWeight())
-                    Text(
-                        text = footerHint,
-                        style = TextStyle(
-                            color = secondaryColor,
-                            fontSize = 8.sp
-                        ),
-                        maxLines = 1
-                    )
+                    if (cached.isDemo) {
+                        Text(
+                            text = "示例数据",
+                            style = TextStyle(
+                                color = IosWidgetColors.tertiary,
+                                fontSize = 8.sp
+                            ),
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -306,23 +290,19 @@ private fun DriftWidgetContent(
 }
 
 @Composable
-private fun WidgetCourseRow(
+internal fun WidgetCourseRow(
     course: CourseEvent,
     isFocus: Boolean,
     isTomorrow: Boolean,
     now: LocalDateTime,
     compact: Boolean,
-    primaryColor: ColorProvider,
-    secondaryColor: ColorProvider,
-    accentColor: ColorProvider,
-    mutedBarColor: ColorProvider,
-    focusRowBg: ColorProvider
+    isFinished: Boolean = false
 ) {
     val rowModifier = if (isFocus) {
         GlanceModifier
             .fillMaxWidth()
             .cornerRadius(9.dp)
-            .background(focusRowBg)
+            .background(IosWidgetColors.focusRowBg)
             .padding(horizontal = 6.dp, vertical = if (compact) 3.dp else 4.dp)
     } else {
         GlanceModifier
@@ -330,27 +310,31 @@ private fun WidgetCourseRow(
             .padding(horizontal = 6.dp, vertical = if (compact) 2.dp else 3.dp)
     }
 
+    val barColor: ColorProvider = when {
+        isFocus -> IosWidgetColors.accent
+        isFinished -> IosWidgetColors.mutedBar
+        else -> IosWidgetColors.secondary
+    }
+
     Row(
         modifier = rowModifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left vertical accent bar
         Box(
             modifier = GlanceModifier
                 .width(3.dp)
                 .height(if (compact) 22.dp else 25.dp)
                 .cornerRadius(2.dp)
-                .background(if (isFocus) accentColor else mutedBarColor)
+                .background(barColor)
         ) {}
 
         Spacer(modifier = GlanceModifier.width(7.dp))
 
-        // Time + Section
         Column(modifier = GlanceModifier.width(68.dp)) {
             Text(
                 text = course.timeRangeLabel(),
                 style = TextStyle(
-                    color = if (isFocus) accentColor else secondaryColor,
+                    color = if (isFocus) IosWidgetColors.accent else if (isFinished) IosWidgetColors.tertiary else IosWidgetColors.secondary,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
                 ),
@@ -359,7 +343,7 @@ private fun WidgetCourseRow(
             Text(
                 text = course.sectionLabel(),
                 style = TextStyle(
-                    color = secondaryColor,
+                    color = IosWidgetColors.tertiary,
                     fontSize = 9.sp
                 ),
                 maxLines = 1
@@ -368,12 +352,11 @@ private fun WidgetCourseRow(
 
         Spacer(modifier = GlanceModifier.width(6.dp))
 
-        // Course Title + Room
         Column(modifier = GlanceModifier.defaultWeight()) {
             Text(
                 text = course.title,
                 style = TextStyle(
-                    color = primaryColor,
+                    color = if (isFinished) IosWidgetColors.secondary else IosWidgetColors.primary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 ),
@@ -382,14 +365,13 @@ private fun WidgetCourseRow(
             Text(
                 text = course.room.ifBlank { "教室待定" },
                 style = TextStyle(
-                    color = secondaryColor,
+                    color = IosWidgetColors.secondary,
                     fontSize = 9.sp
                 ),
                 maxLines = 1
             )
         }
 
-        // Ongoing / Countdown badge on today's focus course
         if (isFocus && !isTomorrow) {
             Spacer(modifier = GlanceModifier.width(6.dp))
             val badgeText = if (!course.start.isAfter(now)) {
@@ -401,9 +383,19 @@ private fun WidgetCourseRow(
             Text(
                 text = badgeText,
                 style = TextStyle(
-                    color = accentColor,
+                    color = IosWidgetColors.accent,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold
+                ),
+                maxLines = 1
+            )
+        } else if (isFinished) {
+            Spacer(modifier = GlanceModifier.width(6.dp))
+            Text(
+                text = "已结束",
+                style = TextStyle(
+                    color = IosWidgetColors.tertiary,
+                    fontSize = 8.sp
                 ),
                 maxLines = 1
             )

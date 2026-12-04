@@ -33,7 +33,7 @@ class DailyScheduleRefreshWorker(
 
     override suspend fun doWork(): Result {
         return runCatching {
-            DriftScheduleWidget().updateAll(applicationContext)
+            WidgetRefreshScheduler.updateAllWidgets(applicationContext)
             WidgetRefreshScheduler.scheduleNextTransition(applicationContext)
             Result.success()
         }.getOrElse {
@@ -53,7 +53,7 @@ class TransitionRefreshWorker(
 
     override suspend fun doWork(): Result {
         return runCatching {
-            DriftScheduleWidget().updateAll(applicationContext)
+            WidgetRefreshScheduler.updateAllWidgets(applicationContext)
             WidgetRefreshScheduler.scheduleNextTransition(applicationContext)
             Result.success()
         }.getOrElse {
@@ -86,7 +86,7 @@ class DailyAutoSyncWorker(
         }
 
         return runCatching {
-            DriftScheduleWidget().updateAll(context)
+            WidgetRefreshScheduler.updateAllWidgets(context)
             WidgetRefreshScheduler.scheduleNextTransition(context)
             Result.success()
         }.getOrElse {
@@ -157,9 +157,16 @@ object WidgetRefreshScheduler {
         )
     }
 
+    suspend fun updateAllWidgets(context: Context) {
+        val appContext = context.applicationContext
+        runCatching { DriftWidget2x2().updateAll(appContext) }
+        runCatching { DriftScheduleWidget().updateAll(appContext) }
+        runCatching { DriftWidget4x4().updateAll(appContext) }
+    }
+
     suspend fun refreshNowAndScheduleNext(context: Context) {
         val appContext = context.applicationContext
-        DriftScheduleWidget().updateAll(appContext)
+        updateAllWidgets(appContext)
         scheduleDailyFallback(appContext)
         scheduleDailyEarlyMorningSync(appContext)
         scheduleNextTransition(appContext)
