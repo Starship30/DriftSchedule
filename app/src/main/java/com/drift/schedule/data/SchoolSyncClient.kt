@@ -376,7 +376,7 @@ class SchoolSyncClient(
                         if (next != null) {
                             targetUrl = next
                             redirects++
-                            continue
+                            return@use
                         }
                     }
                     if (!isAsset && isAuthEndpoint && isLoginRedirect(location)) {
@@ -388,7 +388,7 @@ class SchoolSyncClient(
                 if (status in RETRYABLE_CODES && !isCasHost && !isAuthEndpoint && retries < 2) {
                     retries++
                     Thread.sleep(600L * retries)
-                    continue
+                    return@use
                 }
 
                 if (status == 401 || status == 403 || (isCasHost && status in 400..499 && status != 429)) {
