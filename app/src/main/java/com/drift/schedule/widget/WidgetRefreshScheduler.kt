@@ -1,7 +1,10 @@
 package com.drift.schedule.widget
 
 import android.content.Context
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.appwidget.updateAll
+import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -33,6 +36,7 @@ class DailyScheduleRefreshWorker(
 
     override suspend fun doWork(): Result {
         return runCatching {
+            WidgetRefreshScheduler.resetAllWidgetDayOffsets(applicationContext)
             WidgetRefreshScheduler.updateAllWidgets(applicationContext)
             WidgetRefreshScheduler.scheduleNextTransition(applicationContext)
             Result.success()
@@ -77,15 +81,26 @@ class DailyAutoSyncWorker(
         val appPrefs = AppPreferences(context)
         val repo = ScheduleRepository(context)
 
-        if (credStore.getCredentials().isConfigured && !credStore.authBlocked) {
+        val hasCampus = credStore.getCredentials().isConfigured && !credStore.authBlocked
+        val remoteUrl = appPrefs.remoteJsonUrl
+
+        if (hasCampus || remoteUrl.isNotBlank()) {
             val syncClient = SchoolSyncClient(credStore, repo)
-            val result = syncClient.synchronize(manual = false)
+            var result: SyncResult = if (hasCampus) {
+                syncClient.synchronize(manual = false)
+            } else {
+                syncClient.fetchRemoteJson(remoteUrl)
+            }
+            if (result is SyncResult.Failure && hasCampus && remoteUrl.isNotBlank()) {
+                result = syncClient.fetchRemoteJson(remoteUrl)
+            }
             if (result is SyncResult.Success) {
                 appPrefs.lastAutoSyncMillis = System.currentTimeMillis()
             }
         }
 
         return runCatching {
+            WidgetRefreshScheduler.resetAllWidgetDayOffsets(context)
             WidgetRefreshScheduler.updateAllWidgets(context)
             WidgetRefreshScheduler.scheduleNextTransition(context)
             Result.success()
@@ -155,6 +170,29 @@ object WidgetRefreshScheduler {
             ExistingWorkPolicy.REPLACE,
             request
         )
+    }
+
+    suspend fun resetAllWidgetDayOffsets(context: Context) {
+        val appContext = context.applicationContext
+        val manager = GlanceAppWidgetManager(appContext)
+        runCatching {
+            for (id in manager.getGlanceIds(DriftScheduleWidget::class.java)) {
+                updateAppWidgetState(appContext, PreferencesGlanceStateDefinition, id) { prefs ->
+                    prefs.toMutablePreferences().apply {
+                        this[WidgetDayStateKeys.DAY_OFFSET] = 0
+                    }
+                }
+            }
+        }
+        runCatching {
+            for (id in manager.getGlanceIds(DriftWidget4x4::class.java)) {
+                updateAppWidgetState(appContext, PreferencesGlanceStateDefinition, id) { prefs ->
+                    prefs.toMutablePreferences().apply {
+                        this[WidgetDayStateKeys.DAY_OFFSET] = 0
+                    }
+                }
+            }
+        }
     }
 
     suspend fun updateAllWidgets(context: Context) {

@@ -47,8 +47,8 @@ private val IosLightPalette = IosGlassPalette(
     textPrimary = Color(0xFF000000),
     textSecondary = Color(0xFF6C6C70),
     textTertiary = Color(0xFF8E8E93),
-    accent = Color(0xFF0A84FF),
-    accentSoft = Color(0x1A0A84FF),
+    accent = Color(0xFF007AFF),
+    accentSoft = Color(0x1A007AFF),
     danger = Color(0xFFFF3B30)
 )
 

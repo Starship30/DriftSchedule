@@ -7,7 +7,11 @@ import androidx.lifecycle.viewModelScope
 import com.drift.schedule.data.AccountCredentials
 import com.drift.schedule.data.AppPreferences
 import com.drift.schedule.data.CachedSchedule
+import com.drift.schedule.data.CourseEvent
+import com.drift.schedule.data.CourseNoteRepository
+import com.drift.schedule.data.CourseNotesSnapshot
 import com.drift.schedule.data.CredentialStore
+import com.drift.schedule.data.NoteScope
 import com.drift.schedule.data.ScheduleParser
 import com.drift.schedule.data.ScheduleRepository
 import com.drift.schedule.data.SchoolSyncClient
@@ -25,10 +29,13 @@ import java.time.format.DateTimeFormatter
 
 data class ScheduleUiState(
     val cached: CachedSchedule,
+    val notes: CourseNotesSnapshot = CourseNotesSnapshot(),
     val selectedDate: LocalDate = LocalDate.now(),
     val credentials: AccountCredentials,
+    val remoteJsonUrl: String = "",
     val liquidGlassEnabled: Boolean = true,
     val hasManualSemesterStartOverride: Boolean = false,
+    val isOfflineMode: Boolean = false,
     val isSyncing: Boolean = false,
     val syncProgress: String = "",
     val snackbarMessage: String? = null
@@ -37,15 +44,19 @@ data class ScheduleUiState(
 class ScheduleViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = ScheduleRepository(application)
+    private val noteRepository = CourseNoteRepository(application)
     private val credentialStore = CredentialStore(application)
     private val appPreferences = AppPreferences(application)
     private val syncClient = SchoolSyncClient(credentialStore, repository)
 
     private val _uiState = MutableStateFlow(
         ScheduleUiState(
+            // Immediately hydrate from local JSON cache without waiting for any network I/O
             cached = repository.loadSchedule(),
+            notes = noteRepository.loadAll(),
             selectedDate = LocalDate.now(),
             credentials = credentialStore.getCredentials(),
+            remoteJsonUrl = appPreferences.remoteJsonUrl,
             liquidGlassEnabled = appPreferences.liquidGlassEnabled,
             hasManualSemesterStartOverride = repository.hasSemesterStartOverride() ||
                 appPreferences.manualSemesterStartOverride != null
@@ -77,7 +88,98 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun setManualSemesterStartOverride(dateInput: String, onDone: () -> Unit = {}) {
+    fun saveCourseNote(event: CourseEvent, scope: NoteScope, text: String) {
+        viewModelScope.launch {
+            val updatedNotes = withContext(Dispatchers.IO) {
+                noteRepository.saveNote(event, scope, text)
+            }
+            _uiState.update {
+                it.copy(
+                    notes = updatedNotes,
+                    snackbarMessage = if (text.isBlank()) "已删除课程备注。" else "已保存课程备注。"
+                )
+            }
+            WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+        }
+    }
+
+    fun deleteCourseNote(event: CourseEvent, scope: NoteScope) {
+        saveCourseNote(event, scope, "")
+    }
+
+    fun saveNoteByKey(scope: NoteScope, key: String, text: String) {
+        viewModelScope.launch {
+            val updatedNotes = withContext(Dispatchers.IO) {
+                noteRepository.saveNoteByKey(scope, key, text)
+            }
+            _uiState.update {
+                it.copy(
+                    notes = updatedNotes,
+                    snackbarMessage = if (text.isBlank()) "已删除备注。" else "已更新备注。"
+                )
+            }
+            WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+        }
+    }
+
+    fun saveRemoteJsonUrl(url: String, syncImmediately: Boolean = false) {
+        val trimmed = url.trim()
+        if (trimmed.isNotEmpty() && !trimmed.startsWith("https://")) {
+            _uiState.update { it.copy(snackbarMessage = "远程订阅链接须以 https:// 开头。") }
+            return
+        }
+        appPreferences.remoteJsonUrl = trimmed
+        _uiState.update {
+            it.copy(
+                remoteJsonUrl = trimmed,
+                snackbarMessage = if (syncImmediately) null else if (trimmed.isEmpty()) "已清除远程订阅链接。" else "已保存远程订阅链接。"
+            )
+        }
+        if (syncImmediately && trimmed.isNotEmpty()) {
+            syncFromRemoteUrl(trimmed)
+        }
+    }
+
+    fun syncFromRemoteUrl(url: String = appPreferences.remoteJsonUrl) {
+        if (_uiState.value.isSyncing) return
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "请先填写远程 JSON 订阅链接。") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncing = true, syncProgress = "正在拉取远程课表…") }
+            val result = syncClient.fetchRemoteJson(trimmed)
+            when (result) {
+                is SyncResult.Success -> {
+                    appPreferences.lastAutoSyncMillis = System.currentTimeMillis()
+                    _uiState.update {
+                        it.copy(
+                            cached = result.schedule,
+                            hasManualSemesterStartOverride = repository.hasSemesterStartOverride(),
+                            isOfflineMode = false,
+                            isSyncing = false,
+                            syncProgress = "",
+                            snackbarMessage = result.note ?: "远程订阅同步成功。"
+                        )
+                    }
+                    WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+                }
+                is SyncResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            isOfflineMode = result.code in NETWORK_FAILURE_CODES,
+                            isSyncing = false,
+                            syncProgress = "",
+                            snackbarMessage = "远程同步失败：${result.message}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun setManualSemesterStartOverride(dateInput: String) {
         val trimmed = dateInput.trim()
         val alignedDate = runCatching { ScheduleParser.parseAndAlignMonday(trimmed) }
             .getOrElse {
@@ -101,7 +203,6 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
-                onDone()
             }.onFailure { err ->
                 _uiState.update { it.copy(snackbarMessage = "保存失败：${err.message}") }
             }
@@ -148,7 +249,7 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                     it.copy(
                         cached = saved,
                         hasManualSemesterStartOverride = repository.hasSemesterStartOverride(),
-                        snackbarMessage = "导入成功：共 ${saved.schedule.courses.size} 门课程，已更新小组件。"
+                        snackbarMessage = "导入成功：共 ${saved.schedule.courses.size} 组课程，已刷新全部小组件。"
                     )
                 }
                 WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
@@ -197,7 +298,7 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun saveAccountAndSync(username: String, password: String, onDone: () -> Unit = {}) {
+    fun saveAccountAndSync(username: String, password: String) {
         val cleanUser = username.trim()
         val existing = credentialStore.getCredentials()
         val effectivePass = if (password.isNotEmpty()) password else if (cleanUser == existing.username) existing.password else ""
@@ -209,17 +310,21 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
 
         credentialStore.saveAccount(cleanUser, password, appPreferences.manualSemesterStartOverride.orEmpty())
         _uiState.update { it.copy(credentials = credentialStore.getCredentials()) }
-        onDone()
         syncNow()
     }
 
     /**
-     * Silent foreground startup sync: runs in background if account is saved and
-     * more than 20 minutes have passed since the last successful sync.
+     * Silent foreground startup sync (>20 min cooldown):
+     * - Never blocks local cache UI.
+     * - On external network failure, silently switches status indicator to "离线模式" with NO popup/snackbar.
+     * - Automatically falls back to remoteJsonUrl if configured.
      */
     fun triggerSilentStartupSyncIfNeeded() {
         if (_uiState.value.isSyncing) return
-        if (!credentialStore.getCredentials().isConfigured || credentialStore.authBlocked) return
+        val hasCampus = credentialStore.getCredentials().isConfigured && !credentialStore.authBlocked
+        val remoteUrl = appPreferences.remoteJsonUrl
+        if (!hasCampus && remoteUrl.isBlank()) return
+
         val lastSync = maxOf(
             appPreferences.lastAutoSyncMillis,
             _uiState.value.cached.schedule.lastSyncTimeMillis
@@ -228,31 +333,60 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         if (lastSync > 0L && elapsed < SILENT_SYNC_COOLDOWN_MS) return
 
         viewModelScope.launch {
-            val result = syncClient.synchronize(manual = false)
-            if (result is SyncResult.Success) {
-                appPreferences.lastAutoSyncMillis = System.currentTimeMillis()
-                _uiState.update {
-                    it.copy(
-                        cached = result.schedule,
-                        hasManualSemesterStartOverride = repository.hasSemesterStartOverride()
-                    )
+            var result: SyncResult = if (hasCampus) {
+                syncClient.synchronize(manual = false)
+            } else {
+                syncClient.fetchRemoteJson(remoteUrl)
+            }
+
+            if (result is SyncResult.Failure && hasCampus && remoteUrl.isNotBlank() && result.code in NETWORK_FAILURE_CODES) {
+                result = syncClient.fetchRemoteJson(remoteUrl)
+            }
+
+            when (result) {
+                is SyncResult.Success -> {
+                    appPreferences.lastAutoSyncMillis = System.currentTimeMillis()
+                    _uiState.update {
+                        it.copy(
+                            cached = result.schedule,
+                            hasManualSemesterStartOverride = repository.hasSemesterStartOverride(),
+                            isOfflineMode = false
+                        )
+                    }
+                    WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
                 }
-                WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+                is SyncResult.Failure -> {
+                    if (result.code in NETWORK_FAILURE_CODES) {
+                        _uiState.update { it.copy(isOfflineMode = true) }
+                    }
+                }
             }
         }
     }
 
     fun syncNow() {
         if (_uiState.value.isSyncing) return
-        if (!credentialStore.getCredentials().isConfigured) {
-            _uiState.update { it.copy(snackbarMessage = "请先在右上角「设置」中填写学号和密码。") }
+        val hasCampus = credentialStore.getCredentials().isConfigured
+        val remoteUrl = appPreferences.remoteJsonUrl
+        if (!hasCampus && remoteUrl.isBlank()) {
+            _uiState.update { it.copy(snackbarMessage = "请先在「设置」中配置校内账号或远程 JSON 订阅链接。") }
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(isSyncing = true, syncProgress = "正在连接教务系统…") }
-            val result = syncClient.synchronize(manual = true) { stage ->
-                _uiState.update { it.copy(syncProgress = stage) }
+            _uiState.update { it.copy(isSyncing = true, syncProgress = "正在同步课表…") }
+            var result: SyncResult = if (hasCampus) {
+                syncClient.synchronize(manual = true) { stage ->
+                    _uiState.update { it.copy(syncProgress = stage) }
+                }
+            } else {
+                syncClient.fetchRemoteJson(remoteUrl)
             }
+
+            if (result is SyncResult.Failure && hasCampus && remoteUrl.isNotBlank() && result.code in NETWORK_FAILURE_CODES) {
+                _uiState.update { it.copy(syncProgress = "校内接口不可达，尝试远程订阅…") }
+                result = syncClient.fetchRemoteJson(remoteUrl)
+            }
+
             when (result) {
                 is SyncResult.Success -> {
                     appPreferences.lastAutoSyncMillis = System.currentTimeMillis()
@@ -262,6 +396,7 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                         it.copy(
                             cached = result.schedule,
                             hasManualSemesterStartOverride = repository.hasSemesterStartOverride(),
+                            isOfflineMode = false,
                             isSyncing = false,
                             syncProgress = "",
                             snackbarMessage = msg
@@ -270,11 +405,17 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                     WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
                 }
                 is SyncResult.Failure -> {
+                    val isOffline = result.code in NETWORK_FAILURE_CODES
                     _uiState.update {
                         it.copy(
+                            isOfflineMode = isOffline,
                             isSyncing = false,
                             syncProgress = "",
-                            snackbarMessage = "同步未完成：${result.message}"
+                            snackbarMessage = if (isOffline) {
+                                "当前处于离线模式，已保留本地课表缓存。"
+                            } else {
+                                "同步未完成：${result.message}"
+                            }
                         )
                     }
                 }
@@ -295,7 +436,8 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                     cached = demo,
                     credentials = credentialStore.getCredentials(),
                     hasManualSemesterStartOverride = false,
-                    snackbarMessage = "已清除加密凭证与本地课表缓存。"
+                    isOfflineMode = false,
+                    snackbarMessage = "已清除加密凭证与本地课表缓存（课程备注已独立保留）。"
                 )
             }
             WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
@@ -305,11 +447,12 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
     fun refreshWidgetManually() {
         viewModelScope.launch {
             WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
-            _uiState.update { it.copy(snackbarMessage = "已触发桌面小组件离线重绘。") }
+            _uiState.update { it.copy(snackbarMessage = "已触发全部桌面小组件离线重绘。") }
         }
     }
 
     companion object {
         private const val SILENT_SYNC_COOLDOWN_MS = 20 * 60 * 1000L
+        private val NETWORK_FAILURE_CODES = setOf("offline", "timeout", "dns", "tls", "redirect", "gateway")
     }
 }

@@ -4,6 +4,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 2
+val fixedKeystoreFile = rootProject.file("signing/drift-debug.keystore")
+
 android {
     namespace = "com.drift.schedule"
     compileSdk = 35
@@ -12,15 +15,29 @@ android {
         applicationId = "com.drift.schedule"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = ciRunNumber
+        versionName = "1.1.$ciRunNumber"
 
         vectorDrawables {
             useSupportLibrary = true
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            if (fixedKeystoreFile.exists()) {
+                storeFile = fixedKeystoreFile
+                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "driftschedule"
+                keyAlias = System.getenv("KEY_ALIAS") ?: "driftdebug"
+                keyPassword = System.getenv("KEY_PASSWORD") ?: "driftschedule"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -41,6 +58,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -67,11 +85,12 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // Jetpack Glance AppWidget
+    // Jetpack Glance AppWidget + Preferences state
     implementation("androidx.glance:glance-appwidget:1.1.1")
     implementation("androidx.glance:glance-material3:1.1.1")
+    implementation("androidx.datastore:datastore-preferences:1.1.1")
 
-    // WorkManager for daily fallback & class transition widget refresh
+    // WorkManager for daily fallback, 03:30 sync & class transition widget refresh
     implementation("androidx.work:work-runtime-ktx:2.10.0")
 
     // Networking & Coroutines

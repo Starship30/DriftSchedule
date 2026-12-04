@@ -7,6 +7,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
@@ -15,6 +17,7 @@ import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.LocalSize
 import androidx.glance.action.ActionParameters
+import androidx.glance.action.actionParametersOf
 import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
@@ -24,8 +27,10 @@ import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.appWidgetBackground
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
+import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.background
 import androidx.glance.color.ColorProvider as DayNightColorProvider
+import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
@@ -38,6 +43,8 @@ import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
+import androidx.glance.state.GlanceStateDefinition
+import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
@@ -47,6 +54,8 @@ import com.drift.schedule.R
 import com.drift.schedule.data.AppPreferences
 import com.drift.schedule.data.CachedSchedule
 import com.drift.schedule.data.CourseEvent
+import com.drift.schedule.data.CourseNoteRepository
+import com.drift.schedule.data.CourseNotesSnapshot
 import com.drift.schedule.data.ScheduleRepository
 import com.drift.schedule.data.WidgetDayView
 import com.drift.schedule.data.computeWidgetView
@@ -58,17 +67,26 @@ internal object IosWidgetColors {
     val primary = DayNightColorProvider(day = Color(0xFF000000), night = Color(0xFFFFFFFF))
     val secondary = DayNightColorProvider(day = Color(0xFF6C6C70), night = Color(0xFF98989F))
     val tertiary = DayNightColorProvider(day = Color(0xFF8E8E93), night = Color(0xFF636366))
-    val accent = DayNightColorProvider(day = Color(0xFF0A84FF), night = Color(0xFF0A84FF))
+    val accent = DayNightColorProvider(day = Color(0xFF007AFF), night = Color(0xFF0A84FF))
     val focusRowBg = DayNightColorProvider(day = Color(0x0D000000), night = Color(0x17FFFFFF))
     val mutedBar = DayNightColorProvider(day = Color(0x33000000), night = Color(0x38FFFFFF))
     val refreshChipBg = DayNightColorProvider(day = Color(0x0D000000), night = Color(0x18FFFFFF))
 }
 
+internal object WidgetDayStateKeys {
+    val DAY_OFFSET = intPreferencesKey("day_offset")
+    val PARAM_DELTA = ActionParameters.Key<Int>("delta")
+}
+
 /**
- * 4x2 Standard Widget: shows today's remaining courses (up to 3, "+N 节" if more)
- * or automatically switches to tomorrow's preview when today is done/free.
+ * 4x2 Standard Widget:
+ * - Persists per-instance `dayOffset` via PreferencesGlanceStateDefinition
+ * - Top bar supports `<` / date tap (reset to today) / `>` day switching
+ * - Shows up to 3 courses (+N 节 overflow) with 1-line course note summaries
  */
 class DriftScheduleWidget : GlanceAppWidget() {
+
+    override val stateDefinition: GlanceStateDefinition<*> = PreferencesGlanceStateDefinition
 
     override val sizeMode: SizeMode = SizeMode.Responsive(
         setOf(
@@ -80,15 +98,18 @@ class DriftScheduleWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val cached = ScheduleRepository(context).loadSchedule()
+        val notes = CourseNoteRepository(context).loadAll()
         val liquidGlassEnabled = AppPreferences(context).liquidGlassEnabled
         val now = LocalDateTime.now()
-        val view = computeWidgetView(cached.schedule, now)
 
         provideContent {
+            val prefs = currentState<Preferences>()
+            val dayOffset = prefs[WidgetDayStateKeys.DAY_OFFSET] ?: 0
             DriftWidget4x2Content(
                 cached = cached,
-                view = view,
+                notes = notes,
                 now = now,
+                dayOffset = dayOffset,
                 liquidGlassEnabled = liquidGlassEnabled
             )
         }
@@ -105,11 +126,44 @@ class RefreshWidgetAction : ActionCallback {
     }
 }
 
+class ShiftDay4x2Action : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        val delta = parameters[WidgetDayStateKeys.PARAM_DELTA] ?: 0
+        updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+            prefs.toMutablePreferences().apply {
+                val current = this[WidgetDayStateKeys.DAY_OFFSET] ?: 0
+                this[WidgetDayStateKeys.DAY_OFFSET] = (current + delta).coerceIn(-30, 30)
+            }
+        }
+        DriftScheduleWidget().update(context, glanceId)
+    }
+}
+
+class ResetDay4x2Action : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+            prefs.toMutablePreferences().apply {
+                this[WidgetDayStateKeys.DAY_OFFSET] = 0
+            }
+        }
+        DriftScheduleWidget().update(context, glanceId)
+    }
+}
+
 @Composable
 private fun DriftWidget4x2Content(
     cached: CachedSchedule,
-    view: WidgetDayView,
+    notes: CourseNotesSnapshot,
     now: LocalDateTime,
+    dayOffset: Int,
     liquidGlassEnabled: Boolean
 ) {
     val context = LocalContext.current
@@ -126,6 +180,21 @@ private fun DriftWidget4x2Content(
         isDark = isDark,
         liquidGlassEnabled = liquidGlassEnabled
     )
+
+    val view: WidgetDayView = if (dayOffset == 0) {
+        computeWidgetView(cached.schedule, now)
+    } else {
+        val targetDate = now.toLocalDate().plusDays(dayOffset.toLong())
+        val targetCourses = cached.schedule.eventsOn(targetDate)
+        val status = if (targetCourses.isEmpty()) "无课" else "共 ${targetCourses.size} 节"
+        WidgetDayView(
+            displayDate = targetDate,
+            courses = targetCourses,
+            isTomorrow = dayOffset != 0,
+            weekNumber = cached.schedule.weekNumberAt(targetDate),
+            statusText = status
+        )
+    }
 
     val compact = size.height < 135.dp
 
@@ -147,42 +216,98 @@ private fun DriftWidget4x2Content(
             modifier = GlanceModifier
                 .fillMaxSize()
                 .padding(
-                    horizontal = 14.dp,
-                    vertical = if (compact) 9.dp else 11.dp
+                    horizontal = 13.dp,
+                    vertical = if (compact) 8.dp else 10.dp
                 )
         ) {
-            // Header Row
+            // Header Row: < [Date · Week (tap to reset today)] >  Status  [Refresh]
             Row(
                 modifier = GlanceModifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val datePrefix = if (view.isTomorrow) "明日预告 · " else ""
-                val weekSuffix = if (view.weekNumber > 0) " · 第${view.weekNumber}周" else " · 未开学"
-                val titleText = "${datePrefix}${view.displayDate.monthValue}月${view.displayDate.dayOfMonth}日 周${weekdayChinese(view.displayDate.dayOfWeek)}$weekSuffix"
+                Box(
+                    modifier = GlanceModifier
+                        .size(22.dp)
+                        .cornerRadius(11.dp)
+                        .background(IosWidgetColors.refreshChipBg)
+                        .clickable(
+                            actionRunCallback<ShiftDay4x2Action>(
+                                actionParametersOf(WidgetDayStateKeys.PARAM_DELTA to -1)
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "‹",
+                        style = TextStyle(
+                            color = IosWidgetColors.primary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+
+                Spacer(modifier = GlanceModifier.width(5.dp))
+
+                val prefix = when {
+                    dayOffset == 0 && view.isTomorrow -> "明日预告 · "
+                    dayOffset == -1 -> "昨天 · "
+                    dayOffset == 1 -> "明天 · "
+                    dayOffset != 0 -> "${if (dayOffset > 0) "+" else ""}${dayOffset}天 · "
+                    else -> ""
+                }
+                val weekSuffix = if (view.weekNumber > 0) " · 第${view.weekNumber}周" else ""
+                val titleText = "${prefix}${view.displayDate.monthValue}月${view.displayDate.dayOfMonth}日 周${weekdayChinese(view.displayDate.dayOfWeek)}$weekSuffix"
 
                 Text(
                     text = titleText,
                     style = TextStyle(
-                        color = IosWidgetColors.primary,
+                        color = if (dayOffset != 0) IosWidgetColors.accent else IosWidgetColors.primary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     ),
                     maxLines = 1,
-                    modifier = GlanceModifier.defaultWeight()
+                    modifier = GlanceModifier
+                        .defaultWeight()
+                        .clickable(actionRunCallback<ResetDay4x2Action>())
                 )
 
-                Spacer(modifier = GlanceModifier.width(6.dp))
+                Spacer(modifier = GlanceModifier.width(4.dp))
+
+                Box(
+                    modifier = GlanceModifier
+                        .size(22.dp)
+                        .cornerRadius(11.dp)
+                        .background(IosWidgetColors.refreshChipBg)
+                        .clickable(
+                            actionRunCallback<ShiftDay4x2Action>(
+                                actionParametersOf(WidgetDayStateKeys.PARAM_DELTA to 1)
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "›",
+                        style = TextStyle(
+                            color = IosWidgetColors.primary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+
+                Spacer(modifier = GlanceModifier.width(5.dp))
 
                 Text(
                     text = view.statusText,
                     style = TextStyle(
                         color = IosWidgetColors.secondary,
-                        fontSize = 10.sp
+                        fontSize = 9.sp
                     ),
                     maxLines = 1
                 )
 
-                Spacer(modifier = GlanceModifier.width(6.dp))
+                Spacer(modifier = GlanceModifier.width(5.dp))
 
                 Box(
                     modifier = GlanceModifier
@@ -196,12 +321,12 @@ private fun DriftWidget4x2Content(
                         provider = ImageProvider(R.drawable.ic_widget_refresh),
                         contentDescription = "刷新小组件",
                         colorFilter = ColorFilter.tint(IosWidgetColors.secondary),
-                        modifier = GlanceModifier.size(13.dp)
+                        modifier = GlanceModifier.size(12.dp)
                     )
                 }
             }
 
-            Spacer(modifier = GlanceModifier.height(if (compact) 5.dp else 7.dp))
+            Spacer(modifier = GlanceModifier.height(if (compact) 4.dp else 6.dp))
 
             val courses = view.courses
             if (courses.isEmpty()) {
@@ -212,7 +337,7 @@ private fun DriftWidget4x2Content(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "明日也无课，好好休息",
+                        text = if (dayOffset == 0) "明日也无课，好好休息" else "当日无课，好好休息",
                         style = TextStyle(
                             color = IosWidgetColors.primary,
                             fontSize = 14.sp,
@@ -222,7 +347,7 @@ private fun DriftWidget4x2Content(
                     )
                     Spacer(modifier = GlanceModifier.height(3.dp))
                     Text(
-                        text = "留一点时间，给自己。",
+                        text = if (dayOffset != 0) "轻点顶部日期回到今天" else "留一点时间，给自己。",
                         style = TextStyle(
                             color = IosWidgetColors.secondary,
                             fontSize = 11.sp
@@ -231,8 +356,12 @@ private fun DriftWidget4x2Content(
                     )
                 }
             } else {
-                val focusCourse = courses.firstOrNull { !it.start.isAfter(now) && it.end.isAfter(now) }
-                    ?: courses.first()
+                val isShowingToday = dayOffset == 0 && !view.isTomorrow
+                val focusCourse = if (isShowingToday) {
+                    courses.firstOrNull { !it.start.isAfter(now) && it.end.isAfter(now) } ?: courses.first()
+                } else {
+                    courses.first()
+                }
 
                 Column(
                     modifier = GlanceModifier
@@ -240,13 +369,14 @@ private fun DriftWidget4x2Content(
                         .defaultWeight()
                 ) {
                     courses.take(3).forEachIndexed { index, course ->
-                        val isFocus = course == focusCourse
+                        val isFocus = course == focusCourse && isShowingToday
                         WidgetCourseRow(
                             course = course,
                             isFocus = isFocus,
-                            isTomorrow = view.isTomorrow,
+                            isTomorrow = !isShowingToday,
                             now = now,
-                            compact = compact
+                            compact = compact,
+                            noteText = notes.resolveFor(course)?.text
                         )
                         if (index < minOf(courses.size, 3) - 1) {
                             Spacer(modifier = GlanceModifier.height(if (compact) 2.dp else 3.dp))
@@ -296,7 +426,8 @@ internal fun WidgetCourseRow(
     isTomorrow: Boolean,
     now: LocalDateTime,
     compact: Boolean,
-    isFinished: Boolean = false
+    isFinished: Boolean = false,
+    noteText: String? = null
 ) {
     val rowModifier = if (isFocus) {
         GlanceModifier
@@ -330,7 +461,7 @@ internal fun WidgetCourseRow(
 
         Spacer(modifier = GlanceModifier.width(7.dp))
 
-        Column(modifier = GlanceModifier.width(68.dp)) {
+        Column(modifier = GlanceModifier.width(66.dp)) {
             Text(
                 text = course.timeRangeLabel(),
                 style = TextStyle(
@@ -362,10 +493,15 @@ internal fun WidgetCourseRow(
                 ),
                 maxLines = 1
             )
+            val subLine = if (!noteText.isNullOrBlank()) {
+                "${course.room.ifBlank { "待定" }} · 备注: $noteText"
+            } else {
+                course.room.ifBlank { "教室待定" }
+            }
             Text(
-                text = course.room.ifBlank { "教室待定" },
+                text = subLine,
                 style = TextStyle(
-                    color = IosWidgetColors.secondary,
+                    color = if (!noteText.isNullOrBlank()) IosWidgetColors.accent else IosWidgetColors.secondary,
                     fontSize = 9.sp
                 ),
                 maxLines = 1

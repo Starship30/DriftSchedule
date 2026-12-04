@@ -32,6 +32,10 @@ class AppPreferences(context: Context) {
         get() = prefs.getLong(KEY_LAST_AUTO_SYNC_MILLIS, 0L)
         set(value) = prefs.edit().putLong(KEY_LAST_AUTO_SYNC_MILLIS, value).apply()
 
+    var remoteJsonUrl: String
+        get() = prefs.getString(KEY_REMOTE_JSON_URL, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_REMOTE_JSON_URL, value.trim()).apply()
+
     fun clearSyncOverride() {
         prefs.edit()
             .remove(KEY_MANUAL_START_OVERRIDE)
@@ -44,5 +48,6 @@ class AppPreferences(context: Context) {
         private const val KEY_LIQUID_GLASS_ENABLED = "liquid_glass_enabled"
         private const val KEY_MANUAL_START_OVERRIDE = "manual_semester_start_override"
         private const val KEY_LAST_AUTO_SYNC_MILLIS = "last_auto_sync_millis"
+        private const val KEY_REMOTE_JSON_URL = "remote_json_url"
     }
 }

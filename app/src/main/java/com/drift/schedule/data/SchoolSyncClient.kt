@@ -243,6 +243,67 @@ class SchoolSyncClient(
         }
     }
 
+    /**
+     * External-network fallback: fetch a standard schedule JSON directly from a custom HTTPS URL.
+     */
+    suspend fun fetchRemoteJson(url: String): SyncResult = withContext(Dispatchers.IO) {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("https://")) {
+            return@withContext SyncResult.Failure("data", "远程订阅链接必须以 https:// 开头。")
+        }
+        try {
+            val remoteClient = client.newBuilder()
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+            val req = Request.Builder()
+                .url(trimmed)
+                .header("Accept", "application/json, text/plain, */*")
+                .get()
+                .build()
+            val rawText = remoteClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw SyncException("http", "远程订阅返回 HTTP ${resp.code}。")
+                }
+                val text = resp.body?.string().orEmpty()
+                if (text.toByteArray(Charsets.UTF_8).size > ScheduleParser.MAX_CACHE_BYTES) {
+                    throw SyncException("data", "远程 JSON 文件超出 8 MiB 上限。")
+                }
+                text
+            }
+            val parsed = ScheduleParser.parseScheduleJson(rawText)
+            if (parsed.courses.isEmpty() && repository.hasUserCache()) {
+                val existing = repository.loadSchedule()
+                if (existing.schedule.courses.isNotEmpty()) {
+                    return@withContext SyncResult.Success(
+                        schedule = existing,
+                        note = "远程订阅课表为空，已保留本地有效缓存。"
+                    )
+                }
+            }
+            val root = JSONObject(rawText)
+            if (!root.has("lastSyncTime")) {
+                root.put("lastSyncTime", Instant.now().toString())
+            }
+            val existingRawOverrides = if (repository.hasUserCache()) repository.loadSchedule().rawOverrides else null
+            val saved = repository.saveJson(root.toString(), existingRawOverrides)
+                .getOrElse { throw SyncException("storage", "保存远程课表失败：${it.message}") }
+            SyncResult.Success(saved, note = "已通过远程订阅更新课表（${saved.schedule.courses.size} 组课程）。")
+        } catch (e: SyncException) {
+            SyncResult.Failure(e.code, e.message)
+        } catch (e: SocketTimeoutException) {
+            SyncResult.Failure("timeout", "远程订阅连接超时。")
+        } catch (e: UnknownHostException) {
+            SyncResult.Failure("dns", "无法解析远程订阅域名。")
+        } catch (e: SSLException) {
+            SyncResult.Failure("tls", "远程订阅 HTTPS 证书校验失败。")
+        } catch (e: IOException) {
+            SyncResult.Failure("offline", "无法连接远程订阅地址。")
+        } catch (e: Exception) {
+            SyncResult.Failure("data", "远程 JSON 格式校验失败：${e.message ?: "无效格式"}")
+        }
+    }
+
     private fun loadBootstrapSecret(): String {
         var value = credentialStore.bootstrapSecret.ifBlank { PUBLIC_BOOTSTRAP_SECRET }
         try {

@@ -3,6 +3,7 @@
 build/
 **/build/
 dist/
+signing/
 
 # Android Studio / IntelliJ
 .idea/

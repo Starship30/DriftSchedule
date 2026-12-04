@@ -10,6 +10,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -18,8 +22,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -190,6 +196,102 @@ private fun RealBackdropBlurLayer(
         modifier = modifier
             .graphicsLayer {
                 this.renderEffect = renderEffect
+                clip = true
+            }
+            .drawBehind {
+                translate(left = -relativeOffset.x, top = -relativeOffset.y) {
+                    drawLayer(backdropLayer)
+                }
+            }
+    )
+}
+
+/**
+ * Standard iOS full-width docked Tab Bar surface (reference: iOS Shortcuts app):
+ * - 0.5dp top hairline divider (Black 0.12f light / White 0.14f dark)
+ * - Translucent neutral surface (White 0.78f light / #161618 0.78f dark)
+ * - Real-time GPU backdrop blur on API 33+ when Liquid Glass is enabled
+ */
+@Composable
+fun IosDockedTabBarContainer(
+    backdropLayer: GraphicsLayer,
+    backdropRootOffset: Offset,
+    liquidGlassEnabled: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val palette = LocalGlassPalette.current
+    val useBlur = liquidGlassEnabled && LiquidGlassSupport.isAgslSupported
+
+    var barRootOffset by remember { mutableStateOf(Offset.Zero) }
+    var barSize by remember { mutableStateOf(IntSize.Zero) }
+
+    val barFill = if (palette.isDark) {
+        Color(0xFF161618).copy(alpha = if (useBlur) 0.78f else 0.94f)
+    } else {
+        Color.White.copy(alpha = if (useBlur) 0.78f else 0.94f)
+    }
+    val topDividerColor = if (palette.isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        Color.Black.copy(alpha = 0.12f)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                barRootOffset = coords.positionInRoot()
+                barSize = coords.size
+            }
+            .clipToBounds()
+    ) {
+        if (useBlur && barSize.width > 0 && barSize.height > 0) {
+            DockedBlurBackdrop(
+                backdropLayer = backdropLayer,
+                relativeOffset = barRootOffset - backdropRootOffset,
+                modifier = Modifier.matchParentSize()
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(barFill)
+                .navigationBarsPadding()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(topDividerColor)
+            )
+            content()
+        }
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+@Composable
+private fun DockedBlurBackdrop(
+    backdropLayer: GraphicsLayer,
+    relativeOffset: Offset,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val blurRadiusPx = with(density) { 22.dp.toPx() }
+    val blurEffect = remember(blurRadiusPx) {
+        RenderEffect.createBlurEffect(
+            blurRadiusPx,
+            blurRadiusPx,
+            Shader.TileMode.CLAMP
+        ).asComposeRenderEffect()
+    }
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                this.renderEffect = blurEffect
                 clip = true
             }
             .drawBehind {
