@@ -27,9 +27,9 @@ android {
         getByName("debug") {
             if (fixedKeystoreFile.exists()) {
                 storeFile = fixedKeystoreFile
-                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "driftschedule"
-                keyAlias = System.getenv("KEY_ALIAS") ?: "driftdebug"
-                keyPassword = System.getenv("KEY_PASSWORD") ?: "driftschedule"
+                storePassword = System.getenv("KEYSTORE_PASSWORD").takeIf { !it.isNullOrBlank() } ?: "driftschedule"
+                keyAlias = System.getenv("KEY_ALIAS").takeIf { !it.isNullOrBlank() } ?: "driftdebug"
+                keyPassword = System.getenv("KEY_PASSWORD").takeIf { !it.isNullOrBlank() } ?: "driftschedule"
             }
         }
     }
