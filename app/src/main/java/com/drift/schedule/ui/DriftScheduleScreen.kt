@@ -1,20 +1,17 @@
 package com.drift.schedule.ui
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,6 +66,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,17 +75,29 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -190,7 +200,7 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                 }
             }
 
-            // iOS 26 Floating Full-Capsule Liquid Glass Bottom Tab Bar
+            // iOS 26 Floating Full-Capsule Liquid Glass Bottom Tab Bar (Tap + 1:1 Drag-to-Switch)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -205,87 +215,209 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                     backdropLayer = tabBackdropLayer,
                     backdropRootOffset = tabBackdropRootOffset,
                     liquidGlassEnabled = state.liquidGlassEnabled,
-                    cornerRadius = 30.dp,
+                    cornerRadius = 31.dp,
                     shape = CircleShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(58.dp)
+                        .height(62.dp)
                 ) {
                     val tabs = DriftTab.entries
                     val selectedTabIndex = tabs.indexOf(currentTab).coerceAtLeast(0)
+                    val coroutineScope = rememberCoroutineScope()
+                    val haptic = LocalHapticFeedback.current
+                    val touchSlop = LocalViewConfiguration.current.touchSlop
 
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(4.dp)
                     ) {
-                        val tabWidth = maxWidth / tabs.size
-                        val indicatorOffset by animateDpAsState(
-                            targetValue = tabWidth * selectedTabIndex,
+                        val tabCount = tabs.size
+                        val tabWidth = maxWidth / tabCount
+                        val tabWidthPx = with(density) { tabWidth.toPx() }
+                        val maxOffsetPx = (tabWidthPx * (tabCount - 1)).coerceAtLeast(0f)
+
+                        val indicatorOffsetPx = remember { Animatable(0f) }
+                        var isDragging by remember { mutableStateOf(false) }
+                        var hoverIndex by remember { mutableIntStateOf(selectedTabIndex) }
+
+                        val pillScale by animateFloatAsState(
+                            targetValue = if (isDragging) 1.05f else 1f,
                             animationSpec = spring(
-                                dampingRatio = 0.72f,
-                                stiffness = Spring.StiffnessMediumLow
+                                dampingRatio = 0.65f,
+                                stiffness = Spring.StiffnessMedium
                             ),
-                            label = "floatingTabBarPill"
+                            label = "floatingTabBarScale"
                         )
 
-                        // Inner spring-sliding translucent glass pill for active tab
+                        // Keep indicator synchronized on external/programmatic tab changes or width resize
+                        LaunchedEffect(selectedTabIndex, tabWidthPx) {
+                            if (!isDragging && tabWidthPx > 0f) {
+                                hoverIndex = selectedTabIndex
+                                indicatorOffsetPx.animateTo(
+                                    targetValue = tabWidthPx * selectedTabIndex,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.72f,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    )
+                                )
+                            }
+                        }
+
+                        val activeVisualIndex = if (isDragging) hoverIndex else selectedTabIndex
+
                         Box(
                             modifier = Modifier
-                                .offset(x = indicatorOffset)
-                                .width(tabWidth)
                                 .fillMaxSize()
-                                .clip(CircleShape)
-                                .background(
-                                    if (palette.isDark) Color.White.copy(alpha = 0.14f)
-                                    else Color.Black.copy(alpha = 0.06f)
-                                )
-                                .border(
-                                    BorderStroke(
-                                        0.5.dp,
-                                        if (palette.isDark) Color.White.copy(alpha = 0.16f)
-                                        else Color.White.copy(alpha = 0.85f)
-                                    ),
-                                    CircleShape
-                                )
-                        )
+                                .pointerInput(tabWidthPx, tabCount) {
+                                    if (tabWidthPx <= 0f) return@pointerInput
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        val downX = down.position.x
+                                        var hasDragged = false
+                                        var totalDragX = 0f
 
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            tabs.forEach { tab ->
-                                val selected = tab == currentTab
-                                val itemColor = when {
-                                    selected -> palette.accent
-                                    palette.isDark -> Color(0xFFAEAEB2)
-                                    else -> Color(0xFF48484A)
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == down.id }
+                                                ?: break
+
+                                            if (!change.pressed) {
+                                                change.consume()
+                                                break
+                                            }
+
+                                            val dx = change.positionChange().x
+                                            totalDragX += dx
+
+                                            if (!hasDragged && abs(totalDragX) > touchSlop) {
+                                                hasDragged = true
+                                                isDragging = true
+                                                // If user began dragging outside the active pill, snap pill to finger center
+                                                val grabbedInsidePill = downX in indicatorOffsetPx.value..(indicatorOffsetPx.value + tabWidthPx)
+                                                val startX = if (grabbedInsidePill) {
+                                                    (indicatorOffsetPx.value + totalDragX).coerceIn(0f, maxOffsetPx)
+                                                } else {
+                                                    (change.position.x - tabWidthPx / 2f).coerceIn(0f, maxOffsetPx)
+                                                }
+                                                coroutineScope.launch {
+                                                    indicatorOffsetPx.snapTo(startX)
+                                                }
+                                                val idx = ((startX + tabWidthPx / 2f) / tabWidthPx).toInt().coerceIn(0, tabCount - 1)
+                                                if (idx != hoverIndex) {
+                                                    hoverIndex = idx
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                                change.consume()
+                                            } else if (hasDragged && dx != 0f) {
+                                                val nextX = (indicatorOffsetPx.value + dx).coerceIn(0f, maxOffsetPx)
+                                                coroutineScope.launch {
+                                                    indicatorOffsetPx.snapTo(nextX)
+                                                }
+                                                val idx = ((nextX + tabWidthPx / 2f) / tabWidthPx).toInt().coerceIn(0, tabCount - 1)
+                                                if (idx != hoverIndex) {
+                                                    hoverIndex = idx
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                                change.consume()
+                                            }
+                                        }
+
+                                        if (hasDragged) {
+                                            isDragging = false
+                                            val targetIdx = ((indicatorOffsetPx.value + tabWidthPx / 2f) / tabWidthPx)
+                                                .toInt()
+                                                .coerceIn(0, tabCount - 1)
+                                            hoverIndex = targetIdx
+                                            currentTab = tabs[targetIdx]
+                                            coroutineScope.launch {
+                                                indicatorOffsetPx.animateTo(
+                                                    targetValue = targetIdx * tabWidthPx,
+                                                    animationSpec = spring(
+                                                        dampingRatio = 0.72f,
+                                                        stiffness = Spring.StiffnessMediumLow
+                                                    )
+                                                )
+                                            }
+                                        } else {
+                                            val tappedIdx = (downX / tabWidthPx).toInt().coerceIn(0, tabCount - 1)
+                                            hoverIndex = tappedIdx
+                                            currentTab = tabs[tappedIdx]
+                                            coroutineScope.launch {
+                                                indicatorOffsetPx.animateTo(
+                                                    targetValue = tappedIdx * tabWidthPx,
+                                                    animationSpec = spring(
+                                                        dampingRatio = 0.72f,
+                                                        stiffness = Spring.StiffnessMediumLow
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxSize()
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null
-                                        ) { currentTab = tab },
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(
-                                        imageVector = tab.icon,
-                                        contentDescription = tab.label,
-                                        tint = itemColor,
-                                        modifier = Modifier.size(22.dp)
+                        ) {
+                            // Inner interactive liquid glass pill (1:1 finger tracking + 1.05x press lens scale)
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(indicatorOffsetPx.value.roundToInt(), 0) }
+                                    .width(tabWidth)
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = pillScale
+                                        scaleY = pillScale
+                                    }
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (palette.isDark) Color.White.copy(alpha = if (isDragging) 0.18f else 0.14f)
+                                        else Color.Black.copy(alpha = if (isDragging) 0.08f else 0.06f)
                                     )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = tab.label,
-                                        color = itemColor,
-                                        fontSize = 10.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        maxLines = 1
+                                    .border(
+                                        BorderStroke(
+                                            0.5.dp,
+                                            if (palette.isDark) Color.White.copy(alpha = 0.18f)
+                                            else Color.White.copy(alpha = 0.88f)
+                                        ),
+                                        CircleShape
                                     )
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                tabs.forEachIndexed { index, tab ->
+                                    val selected = index == activeVisualIndex
+                                    val itemColor = when {
+                                        selected -> palette.accent
+                                        palette.isDark -> Color(0xFFAEAEB2)
+                                        else -> Color(0xFF48484A)
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxSize(),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = tab.icon,
+                                            contentDescription = tab.label,
+                                            tint = itemColor,
+                                            modifier = Modifier.size(25.dp)
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = tab.label,
+                                            color = itemColor,
+                                            style = TextStyle(
+                                                fontSize = 11.sp,
+                                                lineHeight = 13.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                            ),
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
