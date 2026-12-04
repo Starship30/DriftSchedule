@@ -29,7 +29,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.drift.schedule.data.NoteScope
+import com.drift.schedule.ui.theme.IosPillTextField
 import com.drift.schedule.ui.theme.LocalGlassPalette
 
 private data class EditableNoteItem(
@@ -216,13 +216,13 @@ fun NotesScreen(
                     color = palette.textSecondary
                 )
                 Spacer(modifier = Modifier.height(12.dp))
-                OutlinedTextField(
+                IosPillTextField(
                     value = text,
                     onValueChange = { text = it },
-                    label = { Text("编辑备注内容") },
+                    placeholder = "编辑备注内容",
+                    singleLine = false,
                     minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth()
+                    maxLines = 6
                 )
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(modifier = Modifier.fillMaxWidth()) {

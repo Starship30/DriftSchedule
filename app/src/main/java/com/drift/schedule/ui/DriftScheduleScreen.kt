@@ -74,6 +74,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -96,10 +97,8 @@ import com.drift.schedule.data.NoteScope
 import com.drift.schedule.data.ResolvedCourseNote
 import com.drift.schedule.data.weekdayChinese
 import com.drift.schedule.ui.theme.FloatingGlassBar
-import com.drift.schedule.ui.theme.IosDockedTabBarContainer
-import com.drift.schedule.ui.theme.LiquidGlassSupport
+import com.drift.schedule.ui.theme.IosPillTextField
 import com.drift.schedule.ui.theme.LocalGlassPalette
-import com.drift.schedule.ui.theme.SlidingGlassLensCapsule
 import com.drift.schedule.ui.theme.iosCardSurface
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -128,7 +127,7 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
 
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottomBarInsetDp = with(density) {
-        if (tabBarHeightPx > 0) tabBarHeightPx.toDp() else navBarBottom + 51.dp
+        if (tabBarHeightPx > 0) tabBarHeightPx.toDp() + 12.dp else navBarBottom + 78.dp
     }
 
     // Silent foreground startup sync (>20 min cooldown, never blocks local cache)
@@ -157,7 +156,7 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                 .fillMaxSize()
                 .background(palette.background)
         ) {
-            // Active Tab Content (recorded so scrolling content blurs cleanly behind the docked Tab Bar)
+            // Active Tab Content (paints solid palette.background inside layer so glass NEVER turns dark gray!)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -166,6 +165,7 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                     }
                     .drawWithContent {
                         tabBackdropLayer.record {
+                            drawRect(palette.background)
                             this@drawWithContent.drawContent()
                         }
                         drawLayer(tabBackdropLayer)
@@ -190,51 +190,104 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                 }
             }
 
-            // Standard iOS Full-Width Docked Tab Bar (Shortcuts style, zero pill indicator, zero ripple)
-            IosDockedTabBarContainer(
-                backdropLayer = tabBackdropLayer,
-                backdropRootOffset = tabBackdropRootOffset,
-                liquidGlassEnabled = state.liquidGlassEnabled,
+            // iOS 26 Floating Full-Capsule Liquid Glass Bottom Tab Bar
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
                     .onGloballyPositioned { coords ->
                         tabBarHeightPx = coords.size.height
                     }
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                Row(
+                FloatingGlassBar(
+                    backdropLayer = tabBackdropLayer,
+                    backdropRootOffset = tabBackdropRootOffset,
+                    liquidGlassEnabled = state.liquidGlassEnabled,
+                    cornerRadius = 30.dp,
+                    shape = CircleShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .height(58.dp)
                 ) {
-                    DriftTab.entries.forEach { tab ->
-                        val selected = tab == currentTab
-                        val itemColor = if (selected) palette.accent else Color(0xFF8E8E93)
-                        Column(
+                    val tabs = DriftTab.entries
+                    val selectedTabIndex = tabs.indexOf(currentTab).coerceAtLeast(0)
+
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(4.dp)
+                    ) {
+                        val tabWidth = maxWidth / tabs.size
+                        val indicatorOffset by animateDpAsState(
+                            targetValue = tabWidth * selectedTabIndex,
+                            animationSpec = spring(
+                                dampingRatio = 0.72f,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            label = "floatingTabBarPill"
+                        )
+
+                        // Inner spring-sliding translucent glass pill for active tab
+                        Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) { currentTab = tab },
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                                .offset(x = indicatorOffset)
+                                .width(tabWidth)
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .background(
+                                    if (palette.isDark) Color.White.copy(alpha = 0.14f)
+                                    else Color.Black.copy(alpha = 0.06f)
+                                )
+                                .border(
+                                    BorderStroke(
+                                        0.5.dp,
+                                        if (palette.isDark) Color.White.copy(alpha = 0.16f)
+                                        else Color.White.copy(alpha = 0.85f)
+                                    ),
+                                    CircleShape
+                                )
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.label,
-                                tint = itemColor,
-                                modifier = Modifier.size(23.dp)
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = tab.label,
-                                color = itemColor,
-                                fontSize = 10.sp,
-                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                                maxLines = 1
-                            )
+                            tabs.forEach { tab ->
+                                val selected = tab == currentTab
+                                val itemColor = when {
+                                    selected -> palette.accent
+                                    palette.isDark -> Color(0xFFAEAEB2)
+                                    else -> Color(0xFF48484A)
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxSize()
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) { currentTab = tab },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = tab.label,
+                                        tint = itemColor,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = tab.label,
+                                        color = itemColor,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -281,6 +334,7 @@ private fun ScheduleMainPage(
             .background(palette.background)
     ) {
         // 1. Background Layer: Full-bleed scrolling course list + Tomorrow Preview
+        // Paints palette.background inside contentLayer so floating header glass stays crystal clear!
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -289,6 +343,7 @@ private fun ScheduleMainPage(
                 }
                 .drawWithContent {
                     contentLayer.record {
+                        drawRect(palette.background)
                         this@drawWithContent.drawContent()
                     }
                     drawLayer(contentLayer)
@@ -582,15 +637,13 @@ private fun SpringSlidingWeekdayStrip(
     onSelectDate: (LocalDate) -> Unit
 ) {
     val palette = LocalGlassPalette.current
-    val density = LocalDensity.current
     val selectedIndex = (selectedDate.dayOfWeek.value - 1).coerceIn(0, 6)
-    val useRealGlassLens = liquidGlassEnabled && LiquidGlassSupport.isAgslSupported
-    val dayRowLayer = rememberGraphicsLayer()
+    val stripHeight = if (liquidGlassEnabled) 56.dp else 66.dp
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .height(68.dp)
+            .height(stripHeight)
     ) {
         val cellWidth = maxWidth / 7
         val pillOffset by animateDpAsState(
@@ -602,33 +655,41 @@ private fun SpringSlidingWeekdayStrip(
             label = "weekdayCapsuleSpring"
         )
 
-        // Fallback behind text when Liquid Glass is OFF or API < 33
-        if (!useRealGlassLens) {
-            Box(
-                modifier = Modifier
-                    .offset(x = pillOffset)
-                    .width(cellWidth)
-                    .height(66.dp)
-                    .padding(horizontal = 3.dp, vertical = 1.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (palette.isDark) Color(0x22FFFFFF) else Color(0xCCFFFFFF))
-                    .border(
-                        BorderStroke(0.6.dp, palette.glassHairlineBorder),
-                        RoundedCornerShape(16.dp)
-                    )
-            )
-        }
-
-        // Base 7-day strip (recorded into dayRowLayer so the sliding glass lens refracts/magnifies it)
-        Row(
+        // Crystal-clear sliding Liquid Glass capsule (zero dark gray fog!)
+        val capsuleShape = RoundedCornerShape(16.dp)
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .drawWithContent {
-                    dayRowLayer.record {
-                        this@drawWithContent.drawContent()
+                .offset(x = pillOffset)
+                .width(cellWidth)
+                .height(stripHeight)
+                .padding(horizontal = 3.dp, vertical = 2.dp)
+                .shadow(
+                    elevation = if (liquidGlassEnabled && !palette.isDark) 4.dp else 0.dp,
+                    shape = capsuleShape,
+                    ambientColor = Color.Black.copy(alpha = 0.08f),
+                    spotColor = Color.Black.copy(alpha = 0.10f)
+                )
+                .clip(capsuleShape)
+                .background(
+                    when {
+                        liquidGlassEnabled && palette.isDark -> Color.White.copy(alpha = 0.14f)
+                        liquidGlassEnabled && !palette.isDark -> Color.White.copy(alpha = 0.68f)
+                        palette.isDark -> Color.White.copy(alpha = 0.12f)
+                        else -> Color.Black.copy(alpha = 0.05f)
                     }
-                    drawLayer(dayRowLayer)
-                },
+                )
+                .border(
+                    BorderStroke(
+                        0.6.dp,
+                        if (palette.isDark) Color.White.copy(alpha = 0.22f)
+                        else Color.White.copy(alpha = 0.92f)
+                    ),
+                    capsuleShape
+                )
+        )
+
+        Row(
+            modifier = Modifier.fillMaxSize(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             weekDays.forEach { day ->
@@ -636,77 +697,90 @@ private fun SpringSlidingWeekdayStrip(
                 val isToday = day == today
                 val hasCourses = remember(day, selectedDate) { hasCourseOn(day) }
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(66.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { onSelectDate(day) }
-                        .padding(top = 6.dp, bottom = 7.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = weekdayChinese(day.dayOfWeek),
-                        color = if (isSelected || isToday) palette.accent else palette.textSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected || isToday) FontWeight.Medium else FontWeight.Normal
-                    )
-                    Box(
+                if (liquidGlassEnabled) {
+                    // Pure Liquid Glass mode: NO solid blue circle and NO bottom dots —
+                    // clean weekday + date number highlighted by iOS blue + crystal glass capsule
+                    Column(
                         modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(if (isSelected) palette.accent else Color.Transparent),
-                        contentAlignment = Alignment.Center
+                            .weight(1f)
+                            .fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onSelectDate(day) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
+                        Text(
+                            text = weekdayChinese(day.dayOfWeek),
+                            color = if (isSelected || isToday) palette.accent else palette.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Medium
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = day.dayOfMonth.toString(),
                             color = when {
-                                isSelected -> Color.White
-                                isToday -> palette.accent
+                                isSelected || isToday -> palette.accent
                                 else -> palette.textPrimary
                             },
-                            fontSize = 13.sp,
-                            fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Normal
+                            fontSize = 15.sp,
+                            fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium
                         )
                     }
-                    Box(
+                } else {
+                    // Solid mode fallback: crisp iOS circle + dot inside capsule with safe clearance
+                    Column(
                         modifier = Modifier
-                            .size(4.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    !hasCourses -> Color.Transparent
-                                    isSelected -> palette.accent
-                                    else -> palette.textTertiary
-                                }
+                            .weight(1f)
+                            .fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onSelectDate(day) }
+                            .padding(top = 6.dp, bottom = 7.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = weekdayChinese(day.dayOfWeek),
+                            color = if (isSelected || isToday) palette.accent else palette.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = if (isSelected || isToday) FontWeight.Medium else FontWeight.Normal
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(if (isSelected) palette.accent else Color.Transparent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = day.dayOfMonth.toString(),
+                                color = when {
+                                    isSelected -> Color.White
+                                    isToday -> palette.accent
+                                    else -> palette.textPrimary
+                                },
+                                fontSize = 13.sp,
+                                fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Normal
                             )
-                    )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        !hasCourses -> Color.Transparent
+                                        isSelected -> palette.accent
+                                        else -> palette.textTertiary
+                                    }
+                                )
+                        )
+                    }
                 }
             }
-        }
-
-        // High-transparency sliding Liquid Glass lens capsule on API 33+ (with 6dp+ clearance below the dot)
-        if (useRealGlassLens) {
-            val relativePx = with(density) {
-                Offset(
-                    x = (pillOffset + 3.dp).toPx(),
-                    y = 1.dp.toPx()
-                )
-            }
-            SlidingGlassLensCapsule(
-                backdropLayer = dayRowLayer,
-                relativeOffset = relativePx,
-                liquidGlassEnabled = true,
-                cornerRadius = 16.dp,
-                modifier = Modifier
-                    .offset(x = pillOffset)
-                    .width(cellWidth)
-                    .height(66.dp)
-                    .padding(horizontal = 3.dp, vertical = 1.dp)
-            )
         }
     }
 }
@@ -1065,18 +1139,14 @@ private fun CourseNoteSheetContent(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        OutlinedTextField(
+        IosPillTextField(
             value = text,
             onValueChange = { text = it },
-            label = {
-                Text(
-                    if (selectedScope == NoteScope.SESSION) "记录本次课作业、带书或调教室提醒"
-                    else "记录整门课通用备注（如考试要求、教师邮箱）"
-                )
-            },
+            placeholder = if (selectedScope == NoteScope.SESSION) "记录本次课作业、带书或调教室提醒"
+            else "记录整门课通用备注（如考试要求、教师邮箱）",
+            singleLine = false,
             minLines = 3,
-            maxLines = 5,
-            modifier = Modifier.fillMaxWidth()
+            maxLines = 5
         )
 
         Spacer(modifier = Modifier.height(14.dp))

@@ -5,18 +5,21 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.drift.schedule.data.AppPreferences
+import com.drift.schedule.data.WidgetBackgroundStore
 
 /**
- * Pure iOS neutral background renderer for RemoteViews / Glance widgets.
- * Zero color gradients, zero blue/purple tints, zero white-fog overlays:
- * - Liquid Glass ON: uniform neutral translucent fill (pure black low-alpha in Dark /
- *   pure white high-alpha in Light) + crisp 0.6dp neutral hairline border so the
- *   home screen wallpaper shines through naturally.
- * - Liquid Glass OFF: crisp native iOS solid rounded card (#1C1C1E / #FFFFFF).
+ * Pure iOS neutral background renderer for RemoteViews / Glance widgets:
+ * - If user selected a custom widget background (`filesDir/widget_custom_bg.jpg`),
+ *   draws it center-cropped inside the rounded clip, overlays the configurable scrim
+ *   (`widgetBgDimAlpha`) so text stays crisp on any photo, and adds a 0.65dp neutral rim.
+ * - Otherwise renders crystal-clear neutral translucent glass (when ON) or clean iOS solid card (when OFF).
  */
 object LiquidGlassRenderer {
 
@@ -54,11 +57,50 @@ object LiquidGlassRenderer {
         val inset = strokePx * 0.5f
         val rect = RectF(inset, inset, w - inset, h - inset)
 
+        val customPhoto = WidgetBackgroundStore.loadCustomBackground(context)
+        if (customPhoto != null) {
+            val clipPath = Path().apply {
+                addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW)
+            }
+            canvas.save()
+            canvas.clipPath(clipPath)
+
+            // Center-crop photo into widget bounds
+            val srcRect = computeCenterCropRect(customPhoto.width, customPhoto.height, w, h)
+            val dstRect = RectF(0f, 0f, w.toFloat(), h.toFloat())
+            val photoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(customPhoto, srcRect, dstRect, photoPaint)
+            customPhoto.recycle()
+
+            // Configurable scrim for readability (light mode: bright white veil; dark mode: black veil)
+            val dimAlpha = AppPreferences(context).widgetBgDimAlpha
+            val scrimAlphaInt = (dimAlpha * 255f).toInt().coerceIn(0, 220)
+            val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = if (isDark) {
+                    Color.argb(scrimAlphaInt, 0, 0, 0)
+                } else {
+                    Color.argb(scrimAlphaInt, 255, 255, 255)
+                }
+            }
+            canvas.drawRect(dstRect, scrimPaint)
+            canvas.restore()
+
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = strokePx
+                color = if (isDark) Color.argb(54, 255, 255, 255) else Color.argb(145, 255, 255, 255)
+            }
+            canvas.drawRoundRect(rect, radiusPx, radiusPx, borderPaint)
+            return bitmap
+        }
+
+        // Default crystal-clear neutral glass or solid iOS card
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = when {
-                liquidGlassEnabled && isDark -> Color.argb(122, 0, 0, 0)         // ~48% pure black
-                liquidGlassEnabled && !isDark -> Color.argb(196, 255, 255, 255)  // ~77% pure white
+                liquidGlassEnabled && isDark -> Color.argb(118, 0, 0, 0)         // ~46% pure black
+                liquidGlassEnabled && !isDark -> Color.argb(204, 255, 255, 255)  // ~80% pure white
                 !liquidGlassEnabled && isDark -> Color.argb(242, 28, 28, 30)     // iOS #1C1C1E
                 else -> Color.argb(248, 255, 255, 255)                           // iOS #FFFFFF
             }
@@ -68,10 +110,10 @@ object LiquidGlassRenderer {
             style = Paint.Style.STROKE
             strokeWidth = strokePx
             color = when {
-                liquidGlassEnabled && isDark -> Color.argb(38, 255, 255, 255)    // ~15% pure white hairline
-                liquidGlassEnabled && !isDark -> Color.argb(24, 0, 0, 0)         // ~9% pure black hairline
-                !liquidGlassEnabled && isDark -> Color.argb(28, 255, 255, 255)   // ~11% hairline
-                else -> Color.argb(18, 0, 0, 0)                                  // ~7% hairline
+                liquidGlassEnabled && isDark -> Color.argb(42, 255, 255, 255)
+                liquidGlassEnabled && !isDark -> Color.argb(200, 255, 255, 255)
+                !liquidGlassEnabled && isDark -> Color.argb(28, 255, 255, 255)
+                else -> Color.argb(18, 0, 0, 0)
             }
         }
 
@@ -79,5 +121,19 @@ object LiquidGlassRenderer {
         canvas.drawRoundRect(rect, radiusPx, radiusPx, borderPaint)
 
         return bitmap
+    }
+
+    private fun computeCenterCropRect(srcW: Int, srcH: Int, dstW: Int, dstH: Int): Rect {
+        val srcAspect = srcW.toFloat() / srcH.toFloat()
+        val dstAspect = dstW.toFloat() / dstH.toFloat()
+        return if (srcAspect > dstAspect) {
+            val cropW = (srcH * dstAspect).toInt().coerceIn(1, srcW)
+            val left = (srcW - cropW) / 2
+            Rect(left, 0, left + cropW, srcH)
+        } else {
+            val cropH = (srcW / dstAspect).toInt().coerceIn(1, srcH)
+            val top = (srcH - cropH) / 2
+            Rect(0, top, srcW, top + cropH)
+        }
     }
 }

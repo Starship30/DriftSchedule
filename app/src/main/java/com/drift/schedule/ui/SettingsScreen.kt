@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
@@ -45,8 +46,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -67,6 +67,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.drift.schedule.BuildConfig
+import com.drift.schedule.ui.theme.IosPillTextField
+import com.drift.schedule.ui.theme.IosSwitch
 import com.drift.schedule.ui.theme.LiquidGlassSupport
 import com.drift.schedule.ui.theme.LocalGlassPalette
 import java.net.URLEncoder
@@ -103,6 +105,14 @@ fun SettingsScreen(
             viewModel.importJsonUri(uri) {
                 showImportSheet = false
             }
+        }
+    }
+
+    val widgetBgPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.setWidgetBackgroundUri(uri)
         }
     }
 
@@ -145,21 +155,19 @@ fun SettingsScreen(
                 color = palette.textSecondary
             )
             Spacer(modifier = Modifier.height(12.dp))
-            OutlinedTextField(
+            IosPillTextField(
                 value = username,
                 onValueChange = { username = it },
-                label = { Text("学号") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                placeholder = "学号",
+                singleLine = true
             )
             Spacer(modifier = Modifier.height(10.dp))
-            OutlinedTextField(
+            IosPillTextField(
                 value = password,
                 onValueChange = { password = it },
-                label = { Text(if (state.credentials.password.isNotEmpty()) "密码（留空保持原密码）" else "密码") },
+                placeholder = if (state.credentials.password.isNotEmpty()) "密码（留空保持原密码）" else "密码",
                 singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth()
+                visualTransformation = PasswordVisualTransformation()
             )
             Spacer(modifier = Modifier.height(12.dp))
             Button(
@@ -252,10 +260,10 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                IosPillTextField(
                     value = startDateInput,
                     onValueChange = { startDateInput = it },
-                    label = { Text("YYYY-MM-DD") },
+                    placeholder = "YYYY-MM-DD",
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
@@ -299,9 +307,48 @@ fun SettingsScreen(
                     Text(text = hint, fontSize = 12.sp, color = palette.textSecondary)
                 }
                 Spacer(modifier = Modifier.width(12.dp))
-                Switch(
+                IosSwitch(
                     checked = state.liquidGlassEnabled,
                     onCheckedChange = { viewModel.setLiquidGlassEnabled(it) }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Custom Widget Background Image
+            IosNavigationRow(
+                icon = Icons.Rounded.Image,
+                title = "小组件自定义背景图",
+                subtitle = if (state.hasCustomWidgetBg) "已启用自定义图片（点击更换）" else "从相册选择图片作为 2×2 / 4×2 / 4×4 背景",
+                onClick = { widgetBgPicker.launch("image/*") }
+            )
+
+            if (state.hasCustomWidgetBg) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "背景遮罩浓度（${(state.widgetBgDimAlpha * 100).toInt()}%）",
+                        fontSize = 12.sp,
+                        color = palette.textSecondary
+                    )
+                    TextButton(
+                        onClick = { viewModel.clearWidgetBackground() },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("恢复默认", color = palette.danger, fontSize = 12.sp)
+                    }
+                }
+                Slider(
+                    value = state.widgetBgDimAlpha,
+                    onValueChange = { viewModel.setWidgetBgDimAlpha(it) },
+                    onValueChangeFinished = { viewModel.commitWidgetBgDimAlpha() },
+                    valueRange = 0f..0.75f
                 )
             }
 
@@ -438,12 +485,11 @@ fun SettingsScreen(
 
                 if (showRemoteInput) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
+                    IosPillTextField(
                         value = remoteUrlInput,
                         onValueChange = { remoteUrlInput = it },
-                        label = { Text("https://example.com/schedule.json") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        placeholder = "https://example.com/schedule.json",
+                        singleLine = true
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(

@@ -5,27 +5,43 @@ import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
 import androidx.annotation.RequiresApi
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -34,9 +50,12 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 object LiquidGlassSupport {
     val isAgslSupported: Boolean
@@ -44,12 +63,10 @@ object LiquidGlassSupport {
 }
 
 /**
- * True Apple iOS 26 Liquid Glass AGSL RuntimeShader (API 33+):
- * - Rounded-rectangle SDF bevel normal field
- * - Real curved-lens edge refraction (visibly bends scrolling cards/text across the rim)
- * - Subtle RGB chromatic dispersion along the curved bevel
- * - Directional pure-white Fresnel specular catch-light (top-left primary + bottom-right bounce)
- * - Zero color gradients and zero muddy gray/white fog veil
+ * Crystal-clear Apple iOS 26 Liquid Glass AGSL RuntimeShader (API 33+):
+ * - Preserves backdrop brightness cleanly (never darkens transparent pixels!)
+ * - Real curved-lens SDF edge refraction + subtle RGB dispersion
+ * - Crisp pure-white directional Fresnel specular rim
  */
 private const val LIQUID_GLASS_LENS_AGSL = """
     uniform shader content;
@@ -72,18 +89,15 @@ private const val LIQUID_GLASS_LENS_AGSL = """
         float r = min(cornerRadius, min(halfSize.x, halfSize.y));
         float dist = sdRoundedBox(p, halfSize, r);
 
-        // Surface normal via SDF gradient
         float eps = 2.0;
         float dx = sdRoundedBox(p + float2(eps, 0.0), halfSize, r) - sdRoundedBox(p - float2(eps, 0.0), halfSize, r);
         float dy = sdRoundedBox(p + float2(0.0, eps), halfSize, r) - sdRoundedBox(p - float2(0.0, eps), halfSize, r);
         float2 normal = normalize(float2(dx, dy) + float2(0.0001));
 
-        // Curved bevel zone near the perimeter
-        float bevelWidth = clamp(min(size.x, size.y) * 0.34, 16.0, 34.0);
+        float bevelWidth = clamp(min(size.x, size.y) * 0.30, 14.0, 30.0);
         float bevel = clamp(1.0 - (-dist / bevelWidth), 0.0, 1.0);
         float curve = pow(bevel, 2.0);
 
-        // Subtle center lens magnification + strong curved-edge refraction
         float2 zoomedCoord = halfSize + p / max(lensZoom, 1.0);
         float2 baseCoord = zoomedCoord - normal * (curve * refractPx);
         float2 dispVec = normal * (pow(bevel, 2.4) * dispersionPx);
@@ -96,95 +110,73 @@ private const val LIQUID_GLASS_LENS_AGSL = """
         half4 sR = content.eval(cR);
         half4 sG = content.eval(cG);
         half4 sB = content.eval(cB);
+
+        // Preserve exact backdrop alpha so transparent regions never turn muddy gray
+        half alpha = sG.a;
         half3 refracted = half3(sR.r, sG.g, sB.b);
 
-        // Directional neutral Fresnel specular rim (top-left primary + bottom-right bounce)
         float topLeftLight = clamp(dot(normal, normalize(float2(-0.70, -0.72))), 0.0, 1.0);
         float bottomRightBounce = clamp(dot(normal, normalize(float2(0.68, 0.73))), 0.0, 1.0);
-        float rimBand = smoothstep(3.2, 0.0, abs(dist + 1.0));
-        float rimGlow = rimBand * (0.20 + 0.80 * pow(topLeftLight, 2.0) + 0.32 * pow(bottomRightBounce, 2.0));
+        float rimBand = smoothstep(2.8, 0.0, abs(dist + 1.0));
+        float rimGlow = rimBand * (0.22 + 0.78 * pow(topLeftLight, 2.0) + 0.30 * pow(bottomRightBounce, 2.0));
 
-        // Subtle inner bevel luminance lift (crystal-clear glass thickness, no fog)
-        float bevelLift = pow(bevel, 3.2) * (isDark > 0.5 ? 0.06 : 0.09);
+        half specStrength = half(isDark > 0.5 ? 0.32 : 0.75);
+        half3 finalRgb = clamp(refracted + half3(rimGlow) * specStrength, half3(0.0), half3(1.0));
 
-        half specStrength = half(isDark > 0.5 ? 0.42 : 0.65);
-        half3 finalRgb = clamp(refracted + half3(bevelLift) + half3(rimGlow) * specStrength, half3(0.0), half3(1.0));
-
-        return half4(finalRgb, max(sG.a, half(0.98)));
+        return half4(finalRgb, alpha);
     }
 """
 
 /**
- * Top-lip refraction AGSL RuntimeShader for the docked full-width iOS Tab Bar:
- * bends and subtly disperses scrolling content as it passes under the top lip of the Tab Bar.
- */
-private const val DOCKED_BAR_REFRACT_AGSL = """
-    uniform shader content;
-    uniform float2 resolution;
-    uniform float isDark;
-
-    half4 main(float2 fragCoord) {
-        float2 size = max(resolution, float2(1.0, 1.0));
-        float lipDepth = 22.0;
-        float lip = clamp(1.0 - (fragCoord.y / lipDepth), 0.0, 1.0);
-        float curve = pow(lip, 2.1);
-
-        float bendY = curve * 14.0;
-        float dispY = pow(lip, 2.5) * 2.4;
-
-        float2 maxCoord = size - float2(1.0);
-        float2 cR = clamp(float2(fragCoord.x, fragCoord.y + bendY + dispY), float2(0.0), maxCoord);
-        float2 cG = clamp(float2(fragCoord.x, fragCoord.y + bendY), float2(0.0), maxCoord);
-        float2 cB = clamp(float2(fragCoord.x, fragCoord.y + bendY - dispY), float2(0.0), maxCoord);
-
-        half4 sR = content.eval(cR);
-        half4 sG = content.eval(cG);
-        half4 sB = content.eval(cB);
-        half3 rgb = half3(sR.r, sG.g, sB.b);
-
-        // Crisp top-edge directional glass lip specular
-        float topLine = smoothstep(2.4, 0.0, fragCoord.y);
-        half spec = half(topLine * (isDark > 0.5 ? 0.24 : 0.45));
-
-        return half4(clamp(rgb + half3(spec), half3(0.0), half3(1.0)), max(sG.a, half(0.98)));
-    }
-"""
-
-/**
- * Uniform neutral iOS surface for list cards:
- * - Liquid Glass ON (API 33+): pure neutral translucent fill + 0.6dp hairline border, zero gradients.
- * - Liquid Glass OFF or API < 33: crisp native iOS solid rounded card (#1C1C1E / #FFFFFF).
+ * Crystal-clear iOS 26 card surface (used for course cards & preview cards):
+ * - Liquid Glass ON: ultra-clean translucent bright glass in Light Mode (White 0.80f + 0.6dp
+ *   white specular border + soft ambient shadow), translucent obsidian in Dark Mode (Black 0.25f
+ *   over #1C1C1E tint + 0.6dp subtle white rim). Zero gray fog, zero color gradients.
+ * - Liquid Glass OFF: crisp native iOS solid rounded card (#FFFFFF / #1C1C1E).
  */
 @Composable
 fun Modifier.iosCardSurface(
     liquidGlassEnabled: Boolean,
     highlighted: Boolean = false,
-    cornerRadius: Dp = 18.dp
+    cornerRadius: Dp = 20.dp
 ): Modifier {
     val palette = LocalGlassPalette.current
     val shape = RoundedCornerShape(cornerRadius)
-    val useGlass = liquidGlassEnabled && LiquidGlassSupport.isAgslSupported
 
-    val fillColor = when {
-        useGlass && highlighted -> palette.glassCardHighlight
-        useGlass -> palette.glassCardFill
-        else -> palette.solidCard
+    if (liquidGlassEnabled) {
+        val fillColor = if (palette.isDark) {
+            if (highlighted) Color(0xFF222225).copy(alpha = 0.76f) else Color(0xFF18181A).copy(alpha = 0.68f)
+        } else {
+            if (highlighted) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.74f)
+        }
+        val borderColor = if (palette.isDark) {
+            Color.White.copy(alpha = 0.16f)
+        } else {
+            Color.White.copy(alpha = 0.92f)
+        }
+        return this
+            .shadow(
+                elevation = if (palette.isDark) 4.dp else 8.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.30f else 0.07f),
+                spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.35f else 0.09f)
+            )
+            .clip(shape)
+            .background(fillColor)
+            .border(BorderStroke(0.6.dp, borderColor), shape)
     }
-    val borderColor = if (useGlass) palette.glassHairlineBorder else palette.solidCardBorder
-    val borderWidth = if (useGlass) 0.6.dp else 0.5.dp
 
     return this
         .clip(shape)
-        .background(fillColor)
-        .border(BorderStroke(borderWidth, borderColor), shape)
+        .background(palette.solidCard)
+        .border(BorderStroke(0.5.dp, palette.solidCardBorder), shape)
 }
 
 /**
- * Floating iOS 26 Liquid Glass bar (for top header & week strip):
- * - When enabled on API 33+, samples the real scrolling [backdropLayer] behind this bar,
- *   applies GPU blur + curved SDF lens refraction + subtle RGB dispersion + directional specular rim,
- *   with crystal-clear transparency (no muddy fog or colored gradient).
- * - When disabled or below API 33, cleanly falls back to a native iOS solid surface.
+ * Floating crystal-clear iOS 26 Liquid Glass container (used for top header AND bottom capsule Tab Bar):
+ * - Light mode: crystal-clear White 0.20f veil over real blurred & refracted backdrop (ZERO gray fog!)
+ * - Dark mode: Black 0.25f veil over real blurred & refracted backdrop
+ * - 0.6dp crisp highlight rim + soft ambient drop shadow
  */
 @Composable
 fun FloatingGlassBar(
@@ -192,25 +184,35 @@ fun FloatingGlassBar(
     backdropRootOffset: Offset,
     liquidGlassEnabled: Boolean,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 22.dp,
+    cornerRadius: Dp = 24.dp,
+    shape: Shape = RoundedCornerShape(cornerRadius),
     content: @Composable BoxScope.() -> Unit
 ) {
     val palette = LocalGlassPalette.current
-    val shape = RoundedCornerShape(cornerRadius)
     val useRealGlass = liquidGlassEnabled && LiquidGlassSupport.isAgslSupported
 
     var barRootOffset by remember { mutableStateOf(Offset.Zero) }
     var barSize by remember { mutableStateOf(IntSize.Zero) }
 
-    // Ultra-light crystal-clear neutral tint so refracted backdrop remains crisp and vivid
-    val crystalVeil = if (palette.isDark) {
-        Color.Black.copy(alpha = 0.22f)
+    val glassVeil = if (palette.isDark) {
+        Color.Black.copy(alpha = 0.25f)
     } else {
-        Color.White.copy(alpha = 0.42f)
+        Color.White.copy(alpha = 0.20f)
+    }
+    val rimColor = if (palette.isDark) {
+        Color.White.copy(alpha = 0.18f)
+    } else {
+        Color.White.copy(alpha = 0.85f)
     }
 
     Box(
         modifier = modifier
+            .shadow(
+                elevation = if (palette.isDark) 10.dp else 14.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.45f else 0.09f),
+                spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.50f else 0.12f)
+            )
             .onGloballyPositioned { coords ->
                 barRootOffset = coords.positionInRoot()
                 barSize = coords.size
@@ -224,82 +226,33 @@ fun FloatingGlassBar(
                 size = barSize,
                 cornerRadius = cornerRadius,
                 isDark = palette.isDark,
-                blurDp = 14.dp,
-                refractPx = 18f,
-                dispersionPx = 3.0f,
+                blurDp = 12.dp,
+                refractPx = 15f,
+                dispersionPx = 2.4f,
                 lensZoom = 1.0f,
                 modifier = Modifier.matchParentSize()
             )
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(crystalVeil)
-                    .border(BorderStroke(0.6.dp, palette.glassHairlineBorder), shape)
+                    .background(glassVeil)
+                    .border(BorderStroke(0.6.dp, rimColor), shape)
             )
         } else {
+            val fallbackFill = if (palette.isDark) {
+                Color(0xFF1C1C1E).copy(alpha = 0.94f)
+            } else {
+                Color.White.copy(alpha = 0.95f)
+            }
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(palette.solidCard)
+                    .background(fallbackFill)
                     .border(BorderStroke(0.5.dp, palette.solidCardBorder), shape)
             )
         }
 
         content()
-    }
-}
-
-/**
- * Crystal-clear Liquid Glass sliding lens capsule (used for Mon-Sun weekday selection):
- * - Samples the underlying [backdropLayer] (the 7-day text strip) with subtle optical
- *   magnification (1.06x) + curved SDF edge refraction + directional Fresnel rim.
- * - Falls back cleanly on API < 33 or when Liquid Glass is OFF.
- */
-@Composable
-fun SlidingGlassLensCapsule(
-    backdropLayer: GraphicsLayer,
-    relativeOffset: Offset,
-    liquidGlassEnabled: Boolean,
-    modifier: Modifier = Modifier,
-    cornerRadius: Dp = 16.dp
-) {
-    val palette = LocalGlassPalette.current
-    val shape = RoundedCornerShape(cornerRadius)
-    val useRealGlass = liquidGlassEnabled && LiquidGlassSupport.isAgslSupported
-    var capsuleSize by remember { mutableStateOf(IntSize.Zero) }
-
-    Box(
-        modifier = modifier
-            .onGloballyPositioned { coords -> capsuleSize = coords.size }
-            .clip(shape)
-    ) {
-        if (useRealGlass && capsuleSize.width > 0 && capsuleSize.height > 0) {
-            RealLensBlurBackdrop(
-                backdropLayer = backdropLayer,
-                relativeOffset = relativeOffset,
-                size = capsuleSize,
-                cornerRadius = cornerRadius,
-                isDark = palette.isDark,
-                blurDp = 0.dp,
-                refractPx = 10f,
-                dispersionPx = 1.8f,
-                lensZoom = 1.06f,
-                modifier = Modifier.matchParentSize()
-            )
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(if (palette.isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.24f))
-                    .border(BorderStroke(0.7.dp, palette.glassHairlineBorder), shape)
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(if (palette.isDark) Color(0x22FFFFFF) else Color(0xCCFFFFFF))
-                    .border(BorderStroke(0.6.dp, palette.glassHairlineBorder), shape)
-            )
-        }
     }
 }
 
@@ -358,106 +311,110 @@ private fun RealLensBlurBackdrop(
 }
 
 /**
- * Standard iOS full-width docked Tab Bar surface with true top-lip optical refraction:
- * - 0.5dp top hairline divider (Black 0.12f light / White 0.14f dark)
- * - Crystal-clear translucent neutral surface (no muddy fog)
- * - Real-time GPU blur + top-edge lens refraction on API 33+ when Liquid Glass is enabled
+ * Native Apple iOS Switch:
+ * - 51dp x 31dp capsule track (#34C759 green when ON; #E9E9EA light / #39393D dark when OFF)
+ * - 27dp pure white circular thumb with soft shadow and spring translation
  */
 @Composable
-fun IosDockedTabBarContainer(
-    backdropLayer: GraphicsLayer,
-    backdropRootOffset: Offset,
-    liquidGlassEnabled: Boolean,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit
+fun IosSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val palette = LocalGlassPalette.current
-    val useBlur = liquidGlassEnabled && LiquidGlassSupport.isAgslSupported
-
-    var barRootOffset by remember { mutableStateOf(Offset.Zero) }
-    var barSize by remember { mutableStateOf(IntSize.Zero) }
-
-    val barFill = if (palette.isDark) {
-        Color(0xFF161618).copy(alpha = if (useBlur) 0.56f else 0.94f)
-    } else {
-        Color.White.copy(alpha = if (useBlur) 0.58f else 0.94f)
-    }
-    val topDividerColor = if (palette.isDark) {
-        Color.White.copy(alpha = 0.14f)
-    } else {
-        Color.Black.copy(alpha = 0.12f)
-    }
+    val trackColor by animateColorAsState(
+        targetValue = when {
+            checked -> Color(0xFF34C759)
+            palette.isDark -> Color(0xFF39393D)
+            else -> Color(0xFFE9E9EA)
+        },
+        animationSpec = tween(200),
+        label = "iosSwitchTrack"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 22.dp else 2.dp,
+        animationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "iosSwitchThumb"
+    )
 
     Box(
         modifier = modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { coords ->
-                barRootOffset = coords.positionInRoot()
-                barSize = coords.size
-            }
-            .clipToBounds()
+            .width(51.dp)
+            .height(31.dp)
+            .clip(CircleShape)
+            .background(trackColor)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onCheckedChange(!checked) },
+        contentAlignment = Alignment.CenterStart
     ) {
-        if (useBlur && barSize.width > 0 && barSize.height > 0) {
-            DockedRefractBlurBackdrop(
-                backdropLayer = backdropLayer,
-                relativeOffset = barRootOffset - backdropRootOffset,
-                size = barSize,
-                isDark = palette.isDark,
-                modifier = Modifier.matchParentSize()
-            )
-        }
-
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .background(barFill)
-                .navigationBarsPadding()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(0.5.dp)
-                    .background(topDividerColor)
-            )
-            content()
-        }
+                .offset(x = thumbOffset)
+                .size(27.dp)
+                .shadow(elevation = 3.dp, shape = CircleShape)
+                .clip(CircleShape)
+                .background(Color.White)
+        )
     }
 }
 
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+/**
+ * Native iOS Pill TextField:
+ * - Full capsule shape (CircleShape for single-line, 22dp rounded for multi-line)
+ * - Soft neutral fill (#EFEFF4 light / #2C2C2E dark), zero harsh outline border
+ */
 @Composable
-private fun DockedRefractBlurBackdrop(
-    backdropLayer: GraphicsLayer,
-    relativeOffset: Offset,
-    size: IntSize,
-    isDark: Boolean,
-    modifier: Modifier = Modifier
+fun IosPillTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else 6,
+    visualTransformation: VisualTransformation = VisualTransformation.None
 ) {
-    val density = LocalDensity.current
-    val blurRadiusPx = with(density) { 16.dp.toPx() }
-    val shader = remember { RuntimeShader(DOCKED_BAR_REFRACT_AGSL) }
-    val renderEffect = remember(size, blurRadiusPx, isDark) {
-        shader.setFloatUniform("resolution", size.width.toFloat(), size.height.toFloat())
-        shader.setFloatUniform("isDark", if (isDark) 1f else 0f)
-        val blur = RenderEffect.createBlurEffect(
-            blurRadiusPx,
-            blurRadiusPx,
-            Shader.TileMode.CLAMP
-        )
-        val refract = RenderEffect.createRuntimeShaderEffect(shader, "content")
-        RenderEffect.createChainEffect(refract, blur).asComposeRenderEffect()
-    }
+    val palette = LocalGlassPalette.current
+    val fillColor = if (palette.isDark) Color(0xFF2C2C2E) else Color(0xFFEFEFF4)
+    val shape = if (singleLine) CircleShape else RoundedCornerShape(22.dp)
 
-    Box(
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        visualTransformation = visualTransformation,
+        textStyle = TextStyle(
+            color = palette.textPrimary,
+            fontSize = 15.sp
+        ),
+        cursorBrush = SolidColor(palette.accent),
         modifier = modifier
-            .graphicsLayer {
-                this.renderEffect = renderEffect
-                clip = true
-            }
-            .drawBehind {
-                translate(left = -relativeOffset.x, top = -relativeOffset.y) {
-                    drawLayer(backdropLayer)
+            .fillMaxWidth()
+            .clip(shape)
+            .background(fillColor)
+            .padding(
+                horizontal = 18.dp,
+                vertical = if (singleLine) 13.dp else 14.dp
+            ),
+        decorationBox = { innerTextField ->
+            Box(contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        color = palette.textTertiary,
+                        fontSize = 15.sp,
+                        maxLines = if (singleLine) 1 else 2
+                    )
                 }
+                innerTextField()
             }
+        }
     )
 }

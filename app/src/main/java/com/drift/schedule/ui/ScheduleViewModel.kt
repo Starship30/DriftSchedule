@@ -16,6 +16,7 @@ import com.drift.schedule.data.ScheduleParser
 import com.drift.schedule.data.ScheduleRepository
 import com.drift.schedule.data.SchoolSyncClient
 import com.drift.schedule.data.SyncResult
+import com.drift.schedule.data.WidgetBackgroundStore
 import com.drift.schedule.widget.WidgetRefreshScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +35,8 @@ data class ScheduleUiState(
     val credentials: AccountCredentials,
     val remoteJsonUrl: String = "",
     val liquidGlassEnabled: Boolean = true,
+    val hasCustomWidgetBg: Boolean = false,
+    val widgetBgDimAlpha: Float = 0.28f,
     val hasManualSemesterStartOverride: Boolean = false,
     val isOfflineMode: Boolean = false,
     val isSyncing: Boolean = false,
@@ -58,6 +61,8 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             credentials = credentialStore.getCredentials(),
             remoteJsonUrl = appPreferences.remoteJsonUrl,
             liquidGlassEnabled = appPreferences.liquidGlassEnabled,
+            hasCustomWidgetBg = WidgetBackgroundStore.hasCustomBackground(application),
+            widgetBgDimAlpha = appPreferences.widgetBgDimAlpha,
             hasManualSemesterStartOverride = repository.hasSemesterStartOverride() ||
                 appPreferences.manualSemesterStartOverride != null
         )
@@ -83,6 +88,52 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
     fun setLiquidGlassEnabled(enabled: Boolean) {
         appPreferences.liquidGlassEnabled = enabled
         _uiState.update { it.copy(liquidGlassEnabled = enabled) }
+        viewModelScope.launch {
+            WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+        }
+    }
+
+    fun setWidgetBackgroundUri(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                WidgetBackgroundStore.saveFromUri(getApplication(), uri)
+            }
+            result.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        hasCustomWidgetBg = true,
+                        snackbarMessage = "已设置小组件自定义背景图，全部小组件已重绘。"
+                    )
+                }
+                WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+            }.onFailure { err ->
+                _uiState.update { it.copy(snackbarMessage = "设置背景图失败：${err.message}") }
+            }
+        }
+    }
+
+    fun clearWidgetBackground() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                WidgetBackgroundStore.clearCustomBackground(getApplication())
+            }
+            _uiState.update {
+                it.copy(
+                    hasCustomWidgetBg = false,
+                    snackbarMessage = "已恢复默认小组件背景，全部小组件已重绘。"
+                )
+            }
+            WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+        }
+    }
+
+    fun setWidgetBgDimAlpha(alpha: Float) {
+        val clamped = alpha.coerceIn(0f, 0.78f)
+        appPreferences.widgetBgDimAlpha = clamped
+        _uiState.update { it.copy(widgetBgDimAlpha = clamped) }
+    }
+
+    fun commitWidgetBgDimAlpha() {
         viewModelScope.launch {
             WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
         }
