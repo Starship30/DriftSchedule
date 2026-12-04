@@ -97,7 +97,9 @@ import com.drift.schedule.data.ResolvedCourseNote
 import com.drift.schedule.data.weekdayChinese
 import com.drift.schedule.ui.theme.FloatingGlassBar
 import com.drift.schedule.ui.theme.IosDockedTabBarContainer
+import com.drift.schedule.ui.theme.LiquidGlassSupport
 import com.drift.schedule.ui.theme.LocalGlassPalette
+import com.drift.schedule.ui.theme.SlidingGlassLensCapsule
 import com.drift.schedule.ui.theme.iosCardSurface
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -536,6 +538,7 @@ private fun ScheduleMainPage(
                         weekDays = weekDays,
                         selectedDate = state.selectedDate,
                         today = today,
+                        liquidGlassEnabled = state.liquidGlassEnabled,
                         hasCourseOn = { day -> schedule.eventsOn(day).isNotEmpty() },
                         onSelectDate = { viewModel.selectDate(it) }
                     )
@@ -574,16 +577,20 @@ private fun SpringSlidingWeekdayStrip(
     weekDays: List<LocalDate>,
     selectedDate: LocalDate,
     today: LocalDate,
+    liquidGlassEnabled: Boolean,
     hasCourseOn: (LocalDate) -> Boolean,
     onSelectDate: (LocalDate) -> Unit
 ) {
     val palette = LocalGlassPalette.current
+    val density = LocalDensity.current
     val selectedIndex = (selectedDate.dayOfWeek.value - 1).coerceIn(0, 6)
+    val useRealGlassLens = liquidGlassEnabled && LiquidGlassSupport.isAgslSupported
+    val dayRowLayer = rememberGraphicsLayer()
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .height(58.dp)
+            .height(68.dp)
     ) {
         val cellWidth = maxWidth / 7
         val pillOffset by animateDpAsState(
@@ -595,23 +602,33 @@ private fun SpringSlidingWeekdayStrip(
             label = "weekdayCapsuleSpring"
         )
 
-        // Independent floating glass highlight capsule sliding horizontally with spring physics
-        Box(
-            modifier = Modifier
-                .offset(x = pillOffset)
-                .width(cellWidth)
-                .height(58.dp)
-                .padding(horizontal = 3.dp, vertical = 1.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (palette.isDark) Color(0x22FFFFFF) else Color(0xCCFFFFFF))
-                .border(
-                    BorderStroke(0.6.dp, palette.glassHairlineBorder),
-                    RoundedCornerShape(16.dp)
-                )
-        )
+        // Fallback behind text when Liquid Glass is OFF or API < 33
+        if (!useRealGlassLens) {
+            Box(
+                modifier = Modifier
+                    .offset(x = pillOffset)
+                    .width(cellWidth)
+                    .height(66.dp)
+                    .padding(horizontal = 3.dp, vertical = 1.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (palette.isDark) Color(0x22FFFFFF) else Color(0xCCFFFFFF))
+                    .border(
+                        BorderStroke(0.6.dp, palette.glassHairlineBorder),
+                        RoundedCornerShape(16.dp)
+                    )
+            )
+        }
 
+        // Base 7-day strip (recorded into dayRowLayer so the sliding glass lens refracts/magnifies it)
         Row(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithContent {
+                    dayRowLayer.record {
+                        this@drawWithContent.drawContent()
+                    }
+                    drawLayer(dayRowLayer)
+                },
             verticalAlignment = Alignment.CenterVertically
         ) {
             weekDays.forEach { day ->
@@ -622,13 +639,14 @@ private fun SpringSlidingWeekdayStrip(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .height(58.dp)
+                        .height(66.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
-                        ) { onSelectDate(day) },
+                        ) { onSelectDate(day) }
+                        .padding(top = 6.dp, bottom = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
                         text = weekdayChinese(day.dayOfWeek),
@@ -636,7 +654,6 @@ private fun SpringSlidingWeekdayStrip(
                         fontSize = 11.sp,
                         fontWeight = if (isSelected || isToday) FontWeight.Medium else FontWeight.Normal
                     )
-                    Spacer(modifier = Modifier.height(3.dp))
                     Box(
                         modifier = Modifier
                             .size(24.dp)
@@ -655,7 +672,6 @@ private fun SpringSlidingWeekdayStrip(
                             fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Normal
                         )
                     }
-                    Spacer(modifier = Modifier.height(3.dp))
                     Box(
                         modifier = Modifier
                             .size(4.dp)
@@ -670,6 +686,27 @@ private fun SpringSlidingWeekdayStrip(
                     )
                 }
             }
+        }
+
+        // High-transparency sliding Liquid Glass lens capsule on API 33+ (with 6dp+ clearance below the dot)
+        if (useRealGlassLens) {
+            val relativePx = with(density) {
+                Offset(
+                    x = (pillOffset + 3.dp).toPx(),
+                    y = 1.dp.toPx()
+                )
+            }
+            SlidingGlassLensCapsule(
+                backdropLayer = dayRowLayer,
+                relativeOffset = relativePx,
+                liquidGlassEnabled = true,
+                cornerRadius = 16.dp,
+                modifier = Modifier
+                    .offset(x = pillOffset)
+                    .width(cellWidth)
+                    .height(66.dp)
+                    .padding(horizontal = 3.dp, vertical = 1.dp)
+            )
         }
     }
 }
