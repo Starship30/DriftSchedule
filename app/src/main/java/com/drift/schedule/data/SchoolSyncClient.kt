@@ -1,0 +1,650 @@
+package com.drift.schedule.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.URLEncoder
+import java.net.UnknownHostException
+import java.security.MessageDigest
+import java.time.Instant
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+
+sealed class SyncResult {
+    data class Success(val schedule: CachedSchedule) : SyncResult()
+    data class Failure(val code: String, val message: String) : SyncResult()
+}
+
+class SyncException(val code: String, override val message: String) : Exception(message)
+
+class SchoolSyncClient(
+    private val credentialStore: CredentialStore,
+    private val repository: ScheduleRepository
+) {
+
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    @Volatile
+    private var routingCookie: String = ""
+
+    suspend fun synchronize(
+        manual: Boolean = true,
+        onProgress: (String) -> Unit = {}
+    ): SyncResult = withContext(Dispatchers.IO) {
+        if (manual) {
+            credentialStore.authBlocked = false
+        } else if (credentialStore.authBlocked) {
+            return@withContext SyncResult.Failure("auth", "登录凭证已暂停自动重试，请在 App 内重新登录。")
+        }
+
+        val creds = credentialStore.getCredentials()
+        if (!creds.isConfigured) {
+            return@withContext SyncResult.Failure("auth", "请先填写学号、密码和开学基准日。")
+        }
+
+        var currentStage = "准备同步"
+        try {
+            routingCookie = ""
+
+            currentStage = "读取教务入口"
+            onProgress(currentStage)
+            val bootstrap = loadBootstrapSecret()
+
+            var session: Pair<String, String>? = null
+            val cachedIdToken = credentialStore.idToken
+            if (isJwtValid(cachedIdToken)) {
+                currentStage = "交换登录凭证（缓存）"
+                onProgress(currentStage)
+                try {
+                    session = exchangeLoginToken(cachedIdToken, bootstrap)
+                } catch (e: SyncException) {
+                    if (e.code != "auth") throw e
+                }
+            }
+
+            if (session == null) {
+                currentStage = "学校账号登录"
+                onProgress(currentStage)
+                val idToken = passwordLogin(creds.username, creds.password)
+                credentialStore.idToken = idToken
+
+                currentStage = "交换登录凭证（重新登录）"
+                onProgress(currentStage)
+                session = exchangeLoginToken(idToken, bootstrap)
+            }
+
+            val (token, secretKey) = session
+            credentialStore.sessionToken = token
+
+            currentStage = "读取教务业务类型"
+            onProgress(currentStage)
+            val bizRaw = apiCall(
+                path = "/common/get-biz-types",
+                params = mapOf("identity" to "0", "token" to token),
+                signKey = secretKey
+            )
+            val bizArray = JSONArray(bizRaw)
+            if (bizArray.length() != 1) {
+                throw SyncException("data", "教务业务类型数量不唯一，已取消覆盖本地缓存。")
+            }
+            val bizId = identifierOf(bizArray.getJSONObject(0).get("id"))
+
+            currentStage = "读取当前学期"
+            onProgress(currentStage)
+            val semRaw = apiCall(
+                path = "/common/get-semester",
+                params = mapOf("biz_type_id" to bizId, "token" to token),
+                signKey = secretKey
+            )
+            val semObj = JSONObject(semRaw)
+            val semesterId = identifierOf(semObj.get("cur_semester_id"))
+            val semesters = semObj.getJSONArray("semesters")
+            var selected: JSONObject? = null
+            for (i in 0 until semesters.length()) {
+                val item = semesters.getJSONObject(i)
+                if (identifierOf(item.get("id")) == semesterId) {
+                    selected = item
+                }
+            }
+            if (selected == null || selected.optInt("week_start_day", 0) != 1) {
+                throw SyncException("data", "未找到以星期一起始的当前学期信息。")
+            }
+
+            val startDateStr = creds.semesterStartDate.ifBlank { selected.getString("start_date") }
+            val endDateStr = selected.getString("end_date")
+            val startDate = ScheduleParser.parseMonday(startDateStr)
+            val endDate = ScheduleParser.parseDateOnly(endDateStr)
+            val spanDays = ChronoUnit.DAYS.between(startDate, endDate)
+            if (spanDays < 0 || spanDays >= 378) {
+                throw SyncException("data", "学期起止日期范围异常。")
+            }
+
+            val allRows = mutableListOf<JSONObject>()
+            var cursor = startDate
+            while (!cursor.isAfter(endDate)) {
+                val weekNum = (ChronoUnit.DAYS.between(startDate, cursor) / 7L).toInt() + 1
+                currentStage = "读取第 $weekNum 周课表"
+                onProgress(currentStage)
+
+                if (cursor != startDate) {
+                    delay(300L)
+                }
+                val weekEnd = minOfDate(cursor.plusDays(6), endDate)
+                val weekRaw = apiCall(
+                    path = "/student/course/schedule/get-course-tables",
+                    params = mapOf(
+                        "biz_type_id" to bizId,
+                        "semester_id" to semesterId,
+                        "start_date" to cursor.format(DateTimeFormatter.ISO_LOCAL_DATE),
+                        "end_date" to weekEnd.format(DateTimeFormatter.ISO_LOCAL_DATE),
+                        "token" to token
+                    ),
+                    signKey = secretKey
+                )
+                val weekRows = JSONArray(weekRaw)
+                for (i in 0 until weekRows.length()) {
+                    val row = weekRows.getJSONObject(i)
+                    val rowDate = ScheduleParser.parseDateOnly(row.getString("date"))
+                    if (rowDate.isBefore(cursor) || rowDate.isAfter(weekEnd)) {
+                        throw SyncException("data", "返回课程日期超出查询周范围。")
+                    }
+                    allRows.add(row)
+                    if (allRows.size > 10_000) {
+                        throw SyncException("data", "返回课程条数超出上限。")
+                    }
+                }
+                cursor = cursor.plusDays(7)
+            }
+
+            currentStage = "解析并写入本地缓存"
+            onProgress(currentStage)
+
+            val normalizedRoot = normalize(
+                semesterId = semesterId,
+                semesterCode = selected.optString("code", ""),
+                startDateStr = startDateStr,
+                endDateStr = endDateStr,
+                startDate = startDate,
+                endDate = endDate,
+                rows = allRows
+            )
+
+            // Preserve existing overrides & periods if a local user cache already exists
+            var existingRawOverrides: String? = null
+            if (repository.hasUserCache()) {
+                val existing = repository.loadSchedule()
+                existingRawOverrides = existing.rawOverrides
+                val existingJson = runCatching { JSONObject(existing.rawJson) }.getOrNull()
+                if (existingJson != null) {
+                    if (existingJson.has("overrides")) {
+                        normalizedRoot.put("overrides", existingJson.get("overrides"))
+                    }
+                    if (existingJson.has("periods")) {
+                        normalizedRoot.put("periods", existingJson.get("periods"))
+                    }
+                }
+            }
+            normalizedRoot.put("lastSyncTime", Instant.now().toString())
+
+            val saved = repository.saveJson(normalizedRoot.toString(), existingRawOverrides)
+                .getOrElse { throw SyncException("storage", "写入本地缓存失败：${it.message}") }
+
+            SyncResult.Success(saved)
+        } catch (e: SyncException) {
+            if (e.code == "auth") {
+                credentialStore.authBlocked = true
+            }
+            SyncResult.Failure(e.code, "[$currentStage] ${e.message}")
+        } catch (e: SocketTimeoutException) {
+            SyncResult.Failure("timeout", "[$currentStage] 请求超时，请稍后重试。")
+        } catch (e: UnknownHostException) {
+            SyncResult.Failure("dns", "[$currentStage] 无法解析学校域名，请检查网络连接。")
+        } catch (e: SSLException) {
+            SyncResult.Failure("tls", "[$currentStage] 安全连接校验失败，请检查设备时间或网络环境。")
+        } catch (e: IOException) {
+            SyncResult.Failure("offline", "[$currentStage] 网络请求未成功，请检查网络权限与连接。")
+        } catch (e: Exception) {
+            SyncResult.Failure("data", "[$currentStage] 课表数据校验失败，已保留原本地缓存。")
+        }
+    }
+
+    private fun loadBootstrapSecret(): String {
+        var value = credentialStore.bootstrapSecret.ifBlank { PUBLIC_BOOTSTRAP_SECRET }
+        try {
+            val script = executeRequest(
+                url = "$JW/app-web/main.js",
+                formBody = null,
+                tokenHeader = "",
+                isAuthEndpoint = false,
+                isAsset = true
+            )
+            val match = BOOTSTRAP_REGEX.find(script)
+            val extracted = match?.groupValues?.getOrNull(1).orEmpty()
+            if (extracted.isNotBlank()) {
+                value = extracted
+                credentialStore.bootstrapSecret = extracted
+            }
+        } catch (_: Exception) {
+            // Fallback silently to cached or public bootstrap constant
+        }
+        return value
+    }
+
+    private fun passwordLogin(username: String, password: String): String {
+        val query = encodeForm(
+            mapOf(
+                "username" to username,
+                "password" to password,
+                "appId" to "APP_ID",
+                "deviceId" to "DEVICE_ID",
+                "osType" to "OS_TYPE",
+                "geo" to "GEO"
+            )
+        )
+        val raw = executeRequest(
+            url = "$AUTH/token/password/passwordLogin?$query",
+            formBody = "",
+            tokenHeader = "",
+            isAuthEndpoint = true,
+            isAsset = false
+        )
+        val json = runCatching { JSONObject(raw) }.getOrNull()
+            ?: throw SyncException("json", "登录接口未返回有效 JSON。")
+        val code = json.optInt("code", -1)
+        val idToken = json.optJSONObject("data")?.optString("idToken", "").orEmpty()
+        if (code != 0 || !isJwtValid(idToken)) {
+            throw SyncException("auth", "学校拒绝了登录凭证，请检查学号、密码或验证要求。")
+        }
+        return idToken
+    }
+
+    private fun exchangeLoginToken(idToken: String, bootstrapSecret: String): Pair<String, String> {
+        val raw = apiCall(
+            path = "/super/app/login-token",
+            params = mapOf("userToken" to idToken),
+            signKey = bootstrapSecret,
+            isAuthentication = true
+        )
+        val obj = JSONObject(raw)
+        val identity = obj.optString("cur_identity", "")
+        val loginStatus = obj.optString("login_status", "")
+        val token = obj.optString("token", "")
+        val secret = obj.optString("secret", "")
+        if (identity != "0" || loginStatus != "true" || token.isBlank() || secret.isBlank() ||
+            token.contains('\r') || token.contains('\n')
+        ) {
+            throw SyncException("auth", "教务系统登录态交换失败。")
+        }
+        return token to secret
+    }
+
+    private fun apiCall(
+        path: String,
+        params: Map<String, String>,
+        signKey: String,
+        isAuthentication: Boolean = false
+    ): String {
+        val signed = signParams(params, signKey)
+        val body = encodeForm(signed)
+        val raw = executeRequest(
+            url = "$API$path",
+            formBody = body,
+            tokenHeader = params["token"].orEmpty(),
+            isAuthEndpoint = isAuthentication,
+            isAsset = false
+        )
+        val envelope = runCatching { JSONObject(raw) }.getOrNull()
+            ?: throw SyncException("json", "接口返回内容不是预期 JSON。")
+        val errCode = envelope.optString("err_code", "")
+        if (errCode != "00000") {
+            throw SyncException(
+                if (isAuthentication) "auth" else "data",
+                "教务接口返回异常码：$errCode"
+            )
+        }
+        val businessData = envelope.optString("business_data", "")
+        return decodeBase64Utf8(businessData)
+    }
+
+    private fun executeRequest(
+        url: String,
+        formBody: String?,
+        tokenHeader: String,
+        isAuthEndpoint: Boolean,
+        isAsset: Boolean
+    ): String {
+        val isCasHost = url.startsWith("$AUTH/")
+        require(isCasHost || url.startsWith("$JW/")) { "非受信任域名" }
+
+        var targetUrl = url
+        var redirects = 0
+        var retries = 0
+
+        while (true) {
+            val builder = Request.Builder()
+                .url(targetUrl)
+                .header("Accept", if (isAsset) "*/*" else "application/json, text/plain, */*")
+                .header("User-Agent", USER_AGENT)
+
+            if (isCasHost) {
+                builder.header("Referer", WECHAT_REFERER)
+            } else {
+                builder.header("Origin", JW)
+                builder.header("Referer", "$JW/app-web/")
+                builder.header("token", tokenHeader)
+                if (routingCookie.isNotEmpty()) {
+                    builder.header("Cookie", "SVRNAME=$routingCookie")
+                }
+            }
+
+            if (isAsset) {
+                builder.get()
+            } else {
+                val body = (formBody ?: "").toRequestBody(FORM_MEDIA_TYPE)
+                builder.post(body)
+            }
+
+            client.newCall(builder.build()).execute().use { response ->
+                val status = response.code
+                if (!isCasHost) {
+                    rememberRoutingCookie(response.headers("Set-Cookie"))
+                }
+
+                if (status in 300..399) {
+                    val location = response.header("Location").orEmpty()
+                    if (isAsset && redirects < 3) {
+                        val next = resolveSameOriginAssetRedirect(targetUrl, location)
+                        if (next != null) {
+                            targetUrl = next
+                            redirects++
+                            continue
+                        }
+                    }
+                    if (!isAsset && isAuthEndpoint && isLoginRedirect(location)) {
+                        throw SyncException("auth", "登录态已失效，需重新验证。")
+                    }
+                    throw SyncException("redirect", "学校接口返回了跳转，已中止发送凭证。")
+                }
+
+                if (status in RETRYABLE_CODES && !isCasHost && !isAuthEndpoint && retries < 2) {
+                    retries++
+                    Thread.sleep(600L * retries)
+                    continue
+                }
+
+                if (status == 401 || status == 403 || (isCasHost && status in 400..499 && status != 429)) {
+                    throw SyncException("auth", "鉴权被拒绝（HTTP $status）。")
+                }
+                if (status >= 500 || status == 429) {
+                    throw SyncException("gateway", "学校网关暂时不可用（HTTP $status）。")
+                }
+                if (status == 408) {
+                    throw SyncException("timeout", "请求超时（HTTP 408）。")
+                }
+                if (status != 200) {
+                    throw SyncException("http", "非预期 HTTP 状态：$status")
+                }
+
+                val text = response.body?.string().orEmpty()
+                if (text.toByteArray(Charsets.UTF_8).size > ScheduleParser.MAX_CACHE_BYTES) {
+                    throw SyncException("data", "接口响应体积超出限制。")
+                }
+                return text
+            }
+        }
+    }
+
+    private fun normalize(
+        semesterId: String,
+        semesterCode: String,
+        startDateStr: String,
+        endDateStr: String,
+        startDate: LocalDate,
+        endDate: LocalDate,
+        rows: List<JSONObject>
+    ): JSONObject {
+        data class CourseKey(
+            val lessonId: String,
+            val courseCode: String,
+            val name: String,
+            val weekday: Int,
+            val startSection: Int,
+            val endSection: Int,
+            val rooms: List<String>,
+            val teachers: List<String>
+        )
+
+        val groups = linkedMapOf<CourseKey, MutableSet<Int>>()
+        val sectionTimes = linkedMapOf<Pair<Int, Int>, Pair<String, String>>()
+
+        for (row in rows) {
+            val date = ScheduleParser.parseDateOnly(row.getString("date"))
+            if (date.isBefore(startDate) || date.isAfter(endDate)) {
+                throw SyncException("data", "课程日期超出学期范围。")
+            }
+            val startSec = row.getInt("start_unit")
+            val endSec = row.getInt("end_unit")
+            require(startSec in 1..30 && endSec in startSec..30)
+            val startTime = row.getString("start_time")
+            val endTime = row.getString("end_time")
+            require(ScheduleParser.parseMinutes(endTime) > ScheduleParser.parseMinutes(startTime))
+
+            val timeKey = startSec to endSec
+            val existingTime = sectionTimes[timeKey]
+            if (existingTime != null && existingTime != (startTime to endTime)) {
+                throw SyncException("data", "同一节次范围出现冲突作息时间。")
+            }
+            sectionTimes[timeKey] = startTime to endTime
+
+            val key = CourseKey(
+                lessonId = identifierOf(row.get("lesson_id")),
+                courseCode = row.get("course_code").toString(),
+                name = row.getString("course_name"),
+                weekday = date.dayOfWeek.value,
+                startSection = startSec,
+                endSection = endSec,
+                rooms = extractNames(row.optJSONArray("rooms")),
+                teachers = extractNames(row.optJSONArray("teachers"))
+            )
+            val weekNum = (ChronoUnit.DAYS.between(startDate, date) / 7L).toInt() + 1
+            groups.getOrPut(key) { sortedSetOf() }.add(weekNum)
+        }
+
+        val coursesArray = JSONArray()
+        for ((k, weekSet) in groups) {
+            coursesArray.put(
+                JSONObject().apply {
+                    put("lessonId", k.lessonId)
+                    put("courseCode", k.courseCode)
+                    put("name", k.name)
+                    put("weekday", k.weekday)
+                    put("startSection", k.startSection)
+                    put("endSection", k.endSection)
+                    put("rooms", JSONArray(k.rooms))
+                    put("teachers", JSONArray(k.teachers))
+                    put("weeks", JSONArray(weekSet.sorted()))
+                }
+            )
+        }
+
+        val sectionTimesArray = JSONArray()
+        sectionTimes.entries
+            .sortedWith(compareBy({ it.key.first }, { it.key.second }))
+            .forEach { (sec, times) ->
+                sectionTimesArray.put(
+                    JSONObject().apply {
+                        put("startSection", sec.first)
+                        put("endSection", sec.second)
+                        put("startTime", times.first)
+                        put("endTime", times.second)
+                    }
+                )
+            }
+
+        return JSONObject().apply {
+            put("semesterId", semesterId)
+            put("semesterCode", semesterCode)
+            put("semesterStartDate", startDateStr)
+            put("semesterEndDate", endDateStr)
+            put("coverage", JSONObject().put("complete", true))
+            put("courses", coursesArray)
+            put("sectionTimes", sectionTimesArray)
+            put("overrides", JSONObject())
+        }
+    }
+
+    private fun rememberRoutingCookie(setCookies: List<String>) {
+        for (header in setCookies) {
+            val firstPart = header.substringBefore(";").trim()
+            if (firstPart.startsWith("SVRNAME=")) {
+                val value = firstPart.removePrefix("SVRNAME=")
+                if (value.length <= 4096 && value.all { it.code in 0x21..0x7E && it != ';' && it != ',' && it != '\\' && it != '"' }) {
+                    routingCookie = value
+                }
+            }
+        }
+    }
+
+    private fun resolveSameOriginAssetRedirect(currentUrl: String, location: String): String? {
+        if (location.isBlank() || location.any { it.isWhitespace() || it == '\\' }) return null
+        val target = when {
+            location.startsWith("//") -> "https:$location"
+            location.startsWith("http://") || location.startsWith("https://") -> location
+            location.startsWith("/") -> "$JW$location"
+            else -> {
+                val base = currentUrl.substringBefore('?').substringBefore('#')
+                if (location.startsWith("?")) base + location
+                else base.substringBeforeLast('/') + "/" + location
+            }
+        }
+        return if (target.startsWith("$JW/")) target else null
+    }
+
+    private fun isLoginRedirect(location: String): Boolean {
+        val lower = location.lowercase()
+        return lower.contains("/login") || lower.contains("/cas/login") ||
+            lower.contains("/token/login") || lower.contains("/authserver/login")
+    }
+
+    private fun extractNames(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        val set = sortedSetOf<String>()
+        for (i in 0 until arr.length()) {
+            val name = arr.optJSONObject(i)?.optString("name", "").orEmpty()
+            if (name.isNotEmpty()) set.add(name)
+        }
+        return set.toList()
+    }
+
+    private fun identifierOf(value: Any?): String {
+        return when (value) {
+            is String -> if (value.isNotEmpty()) value else throw SyncException("data", "空标识字段")
+            is Number -> value.toLong().toString()
+            else -> throw SyncException("data", "无效标识字段")
+        }
+    }
+
+    private fun minOfDate(a: LocalDate, b: LocalDate): LocalDate = if (a.isBefore(b)) a else b
+
+    companion object {
+        private const val AUTH = "https://hscas.hstc.edu.cn"
+        private const val JW = "https://jwmobile.hstc.edu.cn"
+        private const val API = "$JW/app-ws/ws/app-service"
+        private const val PUBLIC_BOOTSTRAP_SECRET = "supwisdom_eams_app_secret"
+        private const val WECHAT_REFERER = "https://servicewechat.com/wx8512297e9286e958/25/page-frame.html"
+        private const val USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/144.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI " +
+                "MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) " +
+                "UnifiedPCWindowsWechat(0xf2542035) XWEB/26134 miniProgram/wx8512297e9286e958"
+
+        private val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded; charset=utf-8".toMediaType()
+        private val BOOTSTRAP_REGEX = Regex("""BaseContants\.defaultSecret\s*=\s*['"]([^'"\r\n]+)['"]""")
+        private val RETRYABLE_CODES = setOf(408, 429, 500, 502, 503, 504)
+
+        fun md5Upper(text: String): String {
+            val digest = MessageDigest.getInstance("MD5").digest(text.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02X".format(it) }
+        }
+
+        fun signParams(
+            params: Map<String, String>,
+            key: String,
+            timestamp: String = System.currentTimeMillis().toString(),
+            random: String = (UUID.randomUUID().toString().substring(0, 8).toLong(16) % 100_000L).toString()
+        ): Map<String, String> {
+            val sortedValues = params.keys.sorted().map { params.getValue(it) }
+            val raw = (listOf(key) + sortedValues + listOf(timestamp, random)).joinToString("|")
+            return params + mapOf(
+                "sign" to md5Upper(raw),
+                "timestamp" to timestamp,
+                "random" to random
+            )
+        }
+
+        fun encodeForm(params: Map<String, String>): String {
+            fun enc(s: String): String {
+                return URLEncoder.encode(s, "UTF-8")
+                    .replace("+", "%20")
+                    .replace("*", "%2A")
+                    .replace("%7E", "~")
+                    .replace("!", "%21")
+                    .replace("'", "%27")
+                    .replace("(", "%28")
+                    .replace(")", "%29")
+            }
+            return params.keys.sorted().joinToString("&") { k -> "${enc(k)}=${enc(params.getValue(k))}" }
+        }
+
+        fun decodeBase64Utf8(value: String): String {
+            val cleaned = value.replace(Regex("""\s+"""), "")
+                .replace('-', '+')
+                .replace('_', '/')
+            if (cleaned.isEmpty()) throw SyncException("base64", "空的 Base64 响应。")
+            val padded = when (cleaned.length % 4) {
+                0 -> cleaned
+                2 -> "$cleaned=="
+                3 -> "$cleaned="
+                else -> throw SyncException("base64", "Base64 长度无效。")
+            }
+            val bytes = try {
+                Base64.getDecoder().decode(padded)
+            } catch (_: Exception) {
+                throw SyncException("base64", "Base64 字节解码失败。")
+            }
+            return String(bytes, Charsets.UTF_8)
+        }
+
+        fun isJwtValid(token: String): Boolean {
+            if (token.isBlank()) return false
+            return try {
+                val parts = token.split(".")
+                if (parts.size < 3) return false
+                val payload = JSONObject(decodeBase64Utf8(parts[1]))
+                val exp = payload.optDouble("exp", 0.0)
+                exp > System.currentTimeMillis() / 1000.0 + 60.0
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+}

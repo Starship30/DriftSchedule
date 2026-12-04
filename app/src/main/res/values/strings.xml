@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DriftSchedule</string>
+    <string name="widget_name">DriftSchedule 课表</string>
+    <string name="widget_description">液态玻璃风格 4×2 校内课表小组件，离线展示今日剩余课程与明日预告。</string>
+</resources>
