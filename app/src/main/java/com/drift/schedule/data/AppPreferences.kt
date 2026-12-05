@@ -65,7 +65,7 @@ class AppPreferences(context: Context) {
     }
 
     var widgetBgDimAlpha: Float
-        get() = prefs.getFloat(KEY_WIDGET_BG_DIM_ALPHA, 0.28f).coerceIn(0f, 0.78f)
+        get() = prefs.getFloat(KEY_WIDGET_BG_DIM_ALPHA, 0.38f).coerceIn(0f, 0.78f)
         set(value) = prefs.edit().putFloat(KEY_WIDGET_BG_DIM_ALPHA, value.coerceIn(0f, 0.78f)).apply()
 
     var autoMuteEnabled: Boolean
@@ -76,8 +76,12 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_ONGOING_STATUS_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_ONGOING_STATUS_ENABLED, value).apply()
 
+    var dynamicIslandOverlayEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DYNAMIC_ISLAND_OVERLAY, false)
+        set(value) = prefs.edit().putBoolean(KEY_DYNAMIC_ISLAND_OVERLAY, value).apply()
+
     var courseColorThemeKey: String
-        get() = prefs.getString(KEY_COURSE_COLOR_THEME, "apple").orEmpty().ifBlank { "apple" }
+        get() = prefs.getString(KEY_COURSE_COLOR_THEME, "classic").orEmpty().ifBlank { "classic" }
         set(value) = prefs.edit().putString(KEY_COURSE_COLOR_THEME, value).apply()
 
     var isMutedByApp: Boolean
@@ -113,6 +117,7 @@ class AppPreferences(context: Context) {
         private const val KEY_WIDGET_BG_DIM_ALPHA = "widget_bg_dim_alpha"
         private const val KEY_AUTO_MUTE_ENABLED = "auto_mute_enabled"
         private const val KEY_ONGOING_STATUS_ENABLED = "ongoing_status_enabled"
+        private const val KEY_DYNAMIC_ISLAND_OVERLAY = "dynamic_island_overlay"
         private const val KEY_COURSE_COLOR_THEME = "course_color_theme"
         private const val KEY_IS_MUTED_BY_APP = "is_muted_by_app"
         private const val KEY_PREV_INTERRUPTION_FILTER = "prev_interruption_filter"

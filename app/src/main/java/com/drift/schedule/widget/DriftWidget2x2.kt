@@ -63,9 +63,11 @@ class DriftWidget2x2 : GlanceAppWidget() {
 
     override val sizeMode: SizeMode = SizeMode.Responsive(
         setOf(
-            DpSize(110.dp, 110.dp),
-            DpSize(150.dp, 150.dp),
-            DpSize(180.dp, 180.dp)
+            DpSize(90.dp, 90.dp),
+            DpSize(120.dp, 120.dp),
+            DpSize(160.dp, 160.dp),
+            DpSize(220.dp, 140.dp),
+            DpSize(220.dp, 220.dp)
         )
     )
 

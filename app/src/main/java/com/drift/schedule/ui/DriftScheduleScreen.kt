@@ -6,6 +6,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -48,7 +52,6 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.ViewAgenda
-import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -58,8 +61,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -79,6 +80,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -102,6 +104,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -136,9 +139,9 @@ private enum class DriftTab(val label: String, val icon: ImageVector) {
 fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = LocalGlassPalette.current
-    val snackbarHostState = remember { SnackbarHostState() }
     val density = LocalDensity.current
     var currentTab by remember { mutableStateOf(DriftTab.SCHEDULE) }
+    var activeToastMessage by remember { mutableStateOf<String?>(null) }
 
     // Shared backdrop layer for the docked iOS Tab Bar real-time blur
     val tabBackdropLayer = rememberGraphicsLayer()
@@ -158,18 +161,18 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage
         if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
+            activeToastMessage = msg
             viewModel.consumeMessage()
+            val durationMs = if (msg.contains("失败") || msg.contains("错误") || msg.contains("HTTP")) 4500L else 3000L
+            delay(durationMs)
+            if (activeToastMessage == msg) {
+                activeToastMessage = null
+            }
         }
     }
 
     Scaffold(
-        containerColor = palette.background,
-        snackbarHost = {
-            Box(modifier = Modifier.padding(bottom = bottomBarInsetDp)) {
-                SnackbarHost(hostState = snackbarHostState)
-            }
-        }
+        containerColor = palette.background
     ) { _ ->
         Box(
             modifier = Modifier
@@ -403,6 +406,22 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                             }
 
                             // Layer 2 (Middle): Draggable thick-glass selection capsule (1:1 tracking + 1.05x press scale)
+                            val indicatorRimBrush = if (palette.isDark) {
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = 0.18f),
+                                        Color.Transparent
+                                    )
+                                )
+                            } else {
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = 0.42f),
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.05f)
+                                    )
+                                )
+                            }
                             Box(
                                 modifier = Modifier
                                     .offset { IntOffset(indicatorOffsetPx.value.roundToInt(), 0) }
@@ -414,15 +433,11 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                                     }
                                     .clip(CircleShape)
                                     .background(
-                                        if (palette.isDark) Color.White.copy(alpha = if (isDragging) 0.16f else 0.12f)
-                                        else Color.White.copy(alpha = if (isDragging) 0.56f else 0.44f)
+                                        if (palette.isDark) Color.White.copy(alpha = if (isDragging) 0.16f else 0.11f)
+                                        else Color.White.copy(alpha = if (isDragging) 0.50f else 0.38f)
                                     )
                                     .border(
-                                        BorderStroke(
-                                            1.dp,
-                                            if (palette.isDark) Color.White.copy(alpha = 0.28f)
-                                            else Color.White.copy(alpha = 0.92f)
-                                        ),
+                                        BorderStroke(0.55.dp, indicatorRimBrush),
                                         CircleShape
                                     )
                             )
@@ -489,6 +504,54 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                             }
                         }
                     }
+                }
+            }
+
+            // iOS-style Top Floating Pill Toast (replaces Android Material black bottom Snackbar)
+            AnimatedVisibility(
+                visible = activeToastMessage != null,
+                enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 10.dp, start = 20.dp, end = 20.dp)
+            ) {
+                val toastText = activeToastMessage.orEmpty()
+                val isError = toastText.contains("失败") || toastText.contains("错误") ||
+                    toastText.contains("拒绝") || toastText.contains("异常") || toastText.contains("HTTP")
+                val toastBg = if (palette.isDark) Color(0xF21C1C1E) else Color(0xF7FFFFFF)
+                val toastBorder = if (palette.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+                Row(
+                    modifier = Modifier
+                        .shadow(
+                            elevation = if (palette.isDark) 10.dp else 12.dp,
+                            shape = RoundedCornerShape(24.dp),
+                            ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.40f else 0.10f),
+                            spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.45f else 0.12f)
+                        )
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(toastBg)
+                        .border(BorderStroke(0.5.dp, toastBorder), RoundedCornerShape(24.dp))
+                        .clickable { activeToastMessage = null }
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (isError) palette.danger else palette.accent)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = toastText,
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -739,20 +802,6 @@ private fun ScheduleMainPage(
                             Spacer(modifier = Modifier.width(4.dp))
                         }
 
-                        if (state.isWeekGridView) {
-                            IconButton(
-                                onClick = { viewModel.exportScheduleWallpaper(palette.isDark) },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Wallpaper,
-                                    contentDescription = "保存课表壁纸",
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        }
-
                         IconButton(
                             onClick = { viewModel.toggleWeekGridView() },
                             modifier = Modifier.size(32.dp)
@@ -840,17 +889,20 @@ private fun ScheduleMainPage(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    // Spring-Sliding Floating Glass Capsule Weekday Strip (Mon-Sun)
-                    SpringSlidingWeekdayStrip(
-                        weekDays = weekDays,
-                        selectedDate = state.selectedDate,
-                        today = today,
-                        liquidGlassEnabled = state.liquidGlassEnabled,
-                        hasCourseOn = { day -> schedule.eventsOn(day).isNotEmpty() },
-                        onSelectDate = { viewModel.selectDate(it) }
-                    )
+                    AnimatedVisibility(visible = !state.isWeekGridView) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            // Spring-Sliding Floating Glass Capsule Weekday Strip (Mon-Sun)
+                            SpringSlidingWeekdayStrip(
+                                weekDays = weekDays,
+                                selectedDate = state.selectedDate,
+                                today = today,
+                                liquidGlassEnabled = state.liquidGlassEnabled,
+                                hasCourseOn = { day -> schedule.eventsOn(day).isNotEmpty() },
+                                onSelectDate = { viewModel.selectDate(it) }
+                            )
+                        }
+                    }
                 }
             }
         }

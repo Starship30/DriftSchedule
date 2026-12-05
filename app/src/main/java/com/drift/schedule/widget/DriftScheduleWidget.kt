@@ -92,9 +92,11 @@ class DriftScheduleWidget : GlanceAppWidget() {
 
     override val sizeMode: SizeMode = SizeMode.Responsive(
         setOf(
-            DpSize(250.dp, 110.dp),
-            DpSize(310.dp, 145.dp),
-            DpSize(360.dp, 180.dp)
+            DpSize(140.dp, 95.dp),
+            DpSize(220.dp, 110.dp),
+            DpSize(280.dp, 145.dp),
+            DpSize(340.dp, 190.dp),
+            DpSize(360.dp, 270.dp)
         )
     )
 
@@ -339,6 +341,13 @@ private fun DriftWidget4x2Content(
             Spacer(modifier = GlanceModifier.height(if (compact) 4.dp else 6.dp))
 
             val courses = view.courses
+            val maxVisible = when {
+                size.height < 120.dp -> 2
+                size.height < 185.dp -> 3
+                size.height < 250.dp -> 5
+                else -> 7
+            }
+
             if (courses.isEmpty()) {
                 Column(
                     modifier = GlanceModifier
@@ -378,7 +387,7 @@ private fun DriftWidget4x2Content(
                         .fillMaxWidth()
                         .defaultWeight()
                 ) {
-                    courses.take(3).forEachIndexed { index, course ->
+                    courses.take(maxVisible).forEachIndexed { index, course ->
                         val isFocus = course == focusCourse && isShowingToday
                         WidgetCourseRow(
                             course = course,
@@ -388,14 +397,14 @@ private fun DriftWidget4x2Content(
                             compact = compact,
                             noteText = notes.resolveFor(course)?.text
                         )
-                        if (index < minOf(courses.size, 3) - 1) {
+                        if (index < minOf(courses.size, maxVisible) - 1) {
                             Spacer(modifier = GlanceModifier.height(if (compact) 2.dp else 3.dp))
                         }
                     }
                 }
             }
 
-            val extraCount = (courses.size - 3).coerceAtLeast(0)
+            val extraCount = (courses.size - maxVisible).coerceAtLeast(0)
             if (extraCount > 0 || cached.isDemo) {
                 Row(
                     modifier = GlanceModifier.fillMaxWidth(),

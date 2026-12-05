@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
@@ -120,15 +121,15 @@ private const val LIQUID_GLASS_LENS_AGSL = """
         half3 rgb = half3(sR.r, sG.g, sB.b);
 
         // Subtle physical glass thickness sheen in the bevel (pure white, zero gray fog)
-        float bevelSheen = pow(bevel, 3.0) * (isDark > 0.5 ? 0.08 : 0.14);
+        float bevelSheen = pow(bevel, 3.2) * (isDark > 0.5 ? 0.05 : 0.08);
 
-        // Crisp 1dp directional specular rim (top-left primary + bottom-right bounce)
+        // Ultra-subtle directional specular highlight (no harsh white ring)
         float topLeft = clamp(dot(normal, normalize(float2(-0.70, -0.71))), 0.0, 1.0);
         float bottomRight = clamp(dot(normal, normalize(float2(0.70, 0.71))), 0.0, 1.0);
-        float rimMask = smoothstep(rimPx * 1.45, 0.0, abs(dist + rimPx * 0.55));
-        float rimIntensity = rimMask * (0.28 + 0.72 * pow(topLeft, 1.7) + 0.48 * pow(bottomRight, 1.8));
+        float rimMask = smoothstep(rimPx * 1.15, 0.0, abs(dist + rimPx * 0.45));
+        float rimIntensity = rimMask * (0.12 + 0.52 * pow(topLeft, 2.0) + 0.25 * pow(bottomRight, 2.0));
 
-        half rimStrength = half(isDark > 0.5 ? 0.48 : 0.92);
+        half rimStrength = half(isDark > 0.5 ? 0.14 : 0.22);
         half3 finalRgb = clamp(rgb + half3(bevelSheen) + half3(rimIntensity) * rimStrength, half3(0.0), half3(1.0));
 
         return half4(finalRgb, alpha);
@@ -157,21 +158,32 @@ fun Modifier.iosCardSurface(
         } else {
             if (highlighted) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.74f)
         }
-        val borderColor = if (palette.isDark) {
-            Color.White.copy(alpha = 0.16f)
+        val borderBrush = if (palette.isDark) {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.14f),
+                    Color.Transparent
+                )
+            )
         } else {
-            Color.White.copy(alpha = 0.92f)
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.45f),
+                    Color.Transparent,
+                    Color.Black.copy(alpha = 0.05f)
+                )
+            )
         }
         return this
             .shadow(
-                elevation = if (palette.isDark) 4.dp else 8.dp,
+                elevation = if (palette.isDark) 4.dp else 6.dp,
                 shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.30f else 0.07f),
-                spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.35f else 0.09f)
+                ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.26f else 0.06f),
+                spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.30f else 0.08f)
             )
             .clip(shape)
             .background(fillColor)
-            .border(BorderStroke(0.6.dp, borderColor), shape)
+            .border(BorderStroke(0.55.dp, borderBrush), shape)
     }
 
     return this
@@ -208,19 +220,30 @@ fun FloatingGlassBar(
     } else {
         Color.White.copy(alpha = 0.10f)
     }
-    val rimColor = if (palette.isDark) {
-        Color.White.copy(alpha = 0.24f)
+    val rimBrush = if (palette.isDark) {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.18f),
+                Color.Transparent
+            )
+        )
     } else {
-        Color.White.copy(alpha = 0.90f)
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.35f),
+                Color.Transparent,
+                Color.Black.copy(alpha = 0.06f)
+            )
+        )
     }
 
     Box(
         modifier = modifier
             .shadow(
-                elevation = if (palette.isDark) 12.dp else 16.dp,
+                elevation = if (palette.isDark) 10.dp else 12.dp,
                 shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.45f else 0.10f),
-                spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.52f else 0.14f)
+                ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.40f else 0.08f),
+                spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.45f else 0.11f)
             )
             .onGloballyPositioned { coords ->
                 barRootOffset = coords.positionInRoot()
@@ -245,7 +268,7 @@ fun FloatingGlassBar(
                 modifier = Modifier
                     .matchParentSize()
                     .background(glassVeil)
-                    .border(BorderStroke(1.dp, rimColor), shape)
+                    .border(BorderStroke(0.6.dp, rimBrush), shape)
             )
         } else {
             val fallbackFill = if (palette.isDark) {

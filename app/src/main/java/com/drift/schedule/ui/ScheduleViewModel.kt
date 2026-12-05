@@ -6,6 +6,7 @@ import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.drift.schedule.automation.ClassAutomationManager
+import com.drift.schedule.automation.DynamicIslandOverlayManager
 import com.drift.schedule.data.AccountCredentials
 import com.drift.schedule.data.AppPreferences
 import com.drift.schedule.data.CachedSchedule
@@ -23,7 +24,6 @@ import com.drift.schedule.data.ShareCodeResult
 import com.drift.schedule.data.SyncResult
 import com.drift.schedule.data.WidgetBackgroundStore
 import com.drift.schedule.ui.theme.CourseColorTheme
-import com.drift.schedule.util.WallpaperGenerator
 import com.drift.schedule.widget.WidgetRefreshScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,7 +54,8 @@ data class ScheduleUiState(
     val liquidGlassEnabled: Boolean = true,
     val autoMuteEnabled: Boolean = false,
     val ongoingStatusNotificationEnabled: Boolean = false,
-    val courseColorTheme: CourseColorTheme = CourseColorTheme.APPLE,
+    val dynamicIslandOverlayEnabled: Boolean = false,
+    val courseColorTheme: CourseColorTheme = CourseColorTheme.CLASSIC,
     val isWeekGridView: Boolean = false,
     val hasPartnerSchedule: Boolean = false,
     val widget2x2Source: String = ScheduleRepository.SOURCE_SELF,
@@ -97,6 +98,7 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             liquidGlassEnabled = appPreferences.liquidGlassEnabled,
             autoMuteEnabled = appPreferences.autoMuteEnabled,
             ongoingStatusNotificationEnabled = appPreferences.ongoingStatusNotificationEnabled,
+            dynamicIslandOverlayEnabled = appPreferences.dynamicIslandOverlayEnabled,
             courseColorTheme = CourseColorTheme.fromKey(appPreferences.courseColorThemeKey),
             hasPartnerSchedule = repository.hasPartnerSchedule(),
             hasCustomWidgetBg = WidgetBackgroundStore.hasCustomBackground(application),
@@ -154,6 +156,15 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(ongoingStatusNotificationEnabled = enabled) }
         if (!enabled) {
             ClassAutomationManager.cancelOngoingNotification(getApplication())
+        }
+        ClassAutomationManager.evaluateAndSchedule(getApplication())
+    }
+
+    fun setDynamicIslandOverlayEnabled(enabled: Boolean) {
+        appPreferences.dynamicIslandOverlayEnabled = enabled
+        _uiState.update { it.copy(dynamicIslandOverlayEnabled = enabled) }
+        if (!enabled) {
+            DynamicIslandOverlayManager.dismiss(getApplication())
         }
         ClassAutomationManager.evaluateAndSchedule(getApplication())
     }
@@ -536,35 +547,6 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                     "4x4" -> it.copy(widget4x4Source = source)
                     else -> it
                 }.copy(snackbarMessage = "已切换 $widgetType 小组件为「${if (source == ScheduleRepository.SOURCE_PARTNER) "TA 的课表" else "我的课表"}」。")
-            }
-        }
-    }
-
-    fun exportScheduleWallpaper(isDark: Boolean) {
-        viewModelScope.launch {
-            val current = _uiState.value
-            val result = withContext(Dispatchers.IO) {
-                WallpaperGenerator.generateAndSave(
-                    context = getApplication(),
-                    schedule = current.cached.schedule,
-                    referenceDate = current.selectedDate,
-                    colorTheme = current.courseColorTheme,
-                    isDark = isDark
-                )
-            }
-            result.onSuccess { savedPath ->
-                Toast.makeText(
-                    getApplication(),
-                    "课表壁纸已保存至相册：$savedPath",
-                    Toast.LENGTH_LONG
-                ).show()
-            }.onFailure { err ->
-                val detail = err.localizedMessage ?: err.javaClass.simpleName
-                Toast.makeText(
-                    getApplication(),
-                    "生成课表壁纸失败：$detail",
-                    Toast.LENGTH_LONG
-                ).show()
             }
         }
     }

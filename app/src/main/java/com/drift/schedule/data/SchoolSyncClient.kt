@@ -3,6 +3,9 @@ package com.drift.schedule.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -20,6 +23,7 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
@@ -35,7 +39,10 @@ class SchoolSyncClient(
     private val repository: ScheduleRepository
 ) {
 
+    private val sessionCookieJar = PersistentSessionCookieJar(credentialStore)
+
     private val client: OkHttpClient = OkHttpClient.Builder()
+        .cookieJar(sessionCookieJar)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
@@ -51,6 +58,7 @@ class SchoolSyncClient(
      * Returns the active nonce required for `loginWithSmsCode`.
      */
     suspend fun requestSmsCode(mobile: String): Result<String> = withContext(Dispatchers.IO) {
+        var stage = "短信初始化(smsInit)"
         runCatching {
             val cleanMobile = mobile.trim()
             require(cleanMobile.length == 11 && cleanMobile.all { it.isDigit() }) {
@@ -61,38 +69,50 @@ class SchoolSyncClient(
                 formBody = null,
                 tokenHeader = "",
                 isAuthEndpoint = true,
-                isAsset = true
+                isAsset = false,
+                httpMethod = "GET",
+                stageLabel = stage
             )
             val initJson = runCatching { JSONObject(initRaw) }.getOrNull()
-                ?: throw SyncException("json", "短信初始化接口返回格式异常。")
+                ?: throw SyncException("json", "[$stage] 返回格式异常。")
             if (initJson.optInt("code", -1) != 0) {
-                throw SyncException("auth", initJson.optString("message", "短信登录初始化失败。"))
+                throw SyncException("auth", "[$stage] ${extractServerMessage(initRaw, "短信登录初始化失败。")}")
             }
             val initNonce = initJson.optJSONObject("data")?.optString("nonce", "").orEmpty()
+                .ifBlank { initJson.optString("nonce", "") }
             if (initNonce.isBlank()) {
-                throw SyncException("data", "未能获取短信会话校验码。")
+                throw SyncException("data", "[$stage] 未能获取短信会话校验码。")
             }
 
-            val sendQuery = encodeForm(mapOf("mobile" to cleanMobile, "nonce" to initNonce))
+            stage = "发送短信验证码(smsSend)"
+            val sendQuery = encodeFormOrdered(
+                listOf(
+                    "mobile" to cleanMobile,
+                    "nonce" to initNonce
+                )
+            )
             val sendRaw = executeRequest(
                 url = "$AUTH/token/passwordless/smsSend?$sendQuery",
-                formBody = "",
+                formBody = "{}",
                 tokenHeader = "",
                 isAuthEndpoint = true,
-                isAsset = false
+                isAsset = false,
+                httpMethod = "POST",
+                stageLabel = stage
             )
             val sendJson = runCatching { JSONObject(sendRaw) }.getOrNull()
-                ?: throw SyncException("json", "短信发送接口返回格式异常。")
+                ?: throw SyncException("json", "[$stage] 返回格式异常。")
             if (sendJson.optInt("code", -1) != 0) {
-                val msg = sendJson.optJSONObject("data")?.optString("message", "").orEmpty()
-                    .ifBlank { sendJson.optString("message", "发送短信验证码失败。") }
-                throw SyncException("auth", msg)
+                throw SyncException("auth", "[$stage] ${extractServerMessage(sendRaw, "发送短信验证码失败。")}")
             }
             val sendData = sendJson.optJSONObject("data")
             if (sendData != null && sendData.has("success") && !sendData.optBoolean("success", true)) {
-                throw SyncException("auth", sendData.optString("message", "发送短信验证码失败。"))
+                throw SyncException("auth", "[$stage] ${extractServerMessage(sendRaw, "发送短信验证码失败。")}")
             }
-            sendData?.optString("nonce", "")?.takeIf { it.isNotBlank() } ?: initNonce
+            val updatedNonce = sendData?.optString("nonce", "")?.takeIf { it.isNotBlank() }
+                ?: sendJson.optString("nonce", "").takeIf { it.isNotBlank() }
+                ?: initNonce
+            updatedNonce
         }
     }
 
@@ -110,10 +130,11 @@ class SchoolSyncClient(
         if (cleanMobile.length != 11 || cleanCode.isBlank() || nonce.isBlank()) {
             return@withContext SyncResult.Failure("auth", "请填写手机号并先获取有效短信验证码。")
         }
+        val stage = "短信验证码登录(smsLogin)"
         try {
             onProgress("校验短信验证码")
-            val query = encodeForm(
-                mapOf(
+            val query = encodeFormOrdered(
+                listOf(
                     "mobile" to cleanMobile,
                     "smscode" to cleanCode,
                     "appId" to "APP_ID",
@@ -125,32 +146,34 @@ class SchoolSyncClient(
             )
             val raw = executeRequest(
                 url = "$AUTH/token/passwordless/smsLogin?$query",
-                formBody = "",
+                formBody = "{}",
                 tokenHeader = "",
                 isAuthEndpoint = true,
-                isAsset = false
+                isAsset = false,
+                httpMethod = "POST",
+                stageLabel = stage
             )
             val json = runCatching { JSONObject(raw) }.getOrNull()
-                ?: throw SyncException("json", "短信登录接口返回格式异常。")
+                ?: throw SyncException("json", "[$stage] 返回格式异常。")
             val data = json.optJSONObject("data")
             val idToken = data?.optString("idToken", "").orEmpty()
             val refreshToken = data?.optString("refreshToken", "").orEmpty()
             if (json.optInt("code", -1) != 0 || !isJwtValid(idToken)) {
-                val msg = json.optString("message", "").ifBlank { "短信验证码错误或已过期。" }
-                throw SyncException("auth", msg)
+                val msg = extractServerMessage(raw, "短信验证码错误或已过期。")
+                throw SyncException("auth", "[$stage] $msg")
             }
             credentialStore.saveSmsSession(cleanMobile, idToken, refreshToken)
             synchronize(manual = true, onProgress = onProgress)
         } catch (e: SyncException) {
             SyncResult.Failure(e.code, e.message)
         } catch (e: SocketTimeoutException) {
-            SyncResult.Failure("timeout", "短信登录请求超时，请稍后重试。")
+            SyncResult.Failure("timeout", "[$stage] 请求超时，请稍后重试。")
         } catch (e: UnknownHostException) {
-            SyncResult.Failure("dns", "无法解析学校认证域名，请检查网络。")
+            SyncResult.Failure("dns", "[$stage] 无法解析学校认证域名，请检查网络。")
         } catch (e: IOException) {
-            SyncResult.Failure("offline", "网络请求失败，请检查网络连接。")
+            SyncResult.Failure("offline", "[$stage] 网络请求失败：${e.message ?: "请检查网络连接"}")
         } catch (e: Exception) {
-            SyncResult.Failure("data", "短信登录处理异常，请重试。")
+            SyncResult.Failure("data", "[$stage] 处理异常：${e.message ?: "请重试"}")
         }
     }
 
@@ -468,30 +491,59 @@ class SchoolSyncClient(
     /**
      * Exchanges CAS idToken at the WebVPN entry URL to obtain persistent
      * `wengine_vpn_ticketwebvpn_hstc_edu_cn`, `route`, and `refresh` cookies.
+     * Redirects are disabled so 302 responses are intercepted and every Set-Cookie is captured.
      */
     private fun ensureWebVpnSession(idToken: String, forceRefresh: Boolean) {
         if (!forceRefresh && credentialStore.hasWebVpnSession()) return
-        if (forceRefresh) credentialStore.clearWebVpnSession()
+        if (forceRefresh) {
+            credentialStore.clearWebVpnSession()
+            sessionCookieJar.clearHost("webvpn.hstc.edu.cn")
+        }
 
-        val query = encodeForm(
-            mapOf(
+        val query = encodeFormOrdered(
+            listOf(
                 "redirectURI" to "/student/course-table",
                 "token" to idToken
             )
         )
-        val req = Request.Builder()
-            .url("$WEBVPN_API/super/app/index?$query")
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .header("User-Agent", USER_AGENT)
-            .header("Referer", WECHAT_REFERER)
-            .get()
-            .build()
+        var currentUrl = "$WEBVPN_API/super/app/index?$query"
+        var lastCode = 0
+        var lastDetail = ""
 
-        client.newCall(req).execute().use { response ->
-            rememberWebVpnCookies(response.headers("Set-Cookie"))
-            if (!credentialStore.hasWebVpnSession()) {
-                throw SyncException("auth", "公网 WebVPN 换票未获取到会话凭证。")
+        for (hop in 0 until 3) {
+            val req = Request.Builder()
+                .url(currentUrl)
+                .header(
+                    "Accept",
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/wxpic,image/webp,image/apng,*/*;q=0.8"
+                )
+                .header("Accept-Language", "zh-CN")
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", WECHAT_REFERER)
+                .get()
+                .build()
+
+            client.newCall(req).execute().use { response ->
+                lastCode = response.code
+                val setCookies = response.headers("Set-Cookie")
+                rememberWebVpnCookies(setCookies)
+                if (credentialStore.hasWebVpnSession()) {
+                    return
+                }
+                val location = response.header("Location").orEmpty()
+                val body = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+                lastDetail = extractServerMessage(body, location.take(80))
+                if (lastCode in 300..399 && location.startsWith(WEBVPN_HOST)) {
+                    currentUrl = location
+                } else {
+                    return@use
+                }
             }
+        }
+
+        if (!credentialStore.hasWebVpnSession()) {
+            val detailSuffix = if (lastDetail.isNotBlank()) "：$lastDetail" else ""
+            throw SyncException("auth", "公网 WebVPN 换票未获取到会话凭证（HTTP $lastCode）$detailSuffix")
         }
     }
 
@@ -535,8 +587,8 @@ class SchoolSyncClient(
     }
 
     private fun passwordLogin(username: String, password: String): Pair<String, String> {
-        val query = encodeForm(
-            mapOf(
+        val query = encodeFormOrdered(
+            listOf(
                 "username" to username,
                 "password" to password,
                 "appId" to "APP_ID",
@@ -547,10 +599,12 @@ class SchoolSyncClient(
         )
         val raw = executeRequest(
             url = "$AUTH/token/password/passwordLogin?$query",
-            formBody = "",
+            formBody = "{}",
             tokenHeader = "",
             isAuthEndpoint = true,
-            isAsset = false
+            isAsset = false,
+            httpMethod = "POST",
+            stageLabel = "账号密码登录(passwordLogin)"
         )
         val json = runCatching { JSONObject(raw) }.getOrNull()
             ?: throw SyncException("json", "登录接口未返回有效 JSON。")
@@ -559,7 +613,8 @@ class SchoolSyncClient(
         val idToken = data?.optString("idToken", "").orEmpty()
         val refreshToken = data?.optString("refreshToken", "").orEmpty()
         if (code != 0 || !isJwtValid(idToken)) {
-            throw SyncException("auth", "学校拒绝了登录凭证，请检查学号、密码或验证要求。")
+            val serverMsg = extractServerMessage(raw, "学校拒绝了登录凭证，请检查学号、密码或验证要求。")
+            throw SyncException("auth", serverMsg)
         }
         return idToken to refreshToken
     }
@@ -624,7 +679,9 @@ class SchoolSyncClient(
         formBody: String?,
         tokenHeader: String,
         isAuthEndpoint: Boolean,
-        isAsset: Boolean
+        isAsset: Boolean,
+        httpMethod: String = if (isAsset) "GET" else "POST",
+        stageLabel: String = ""
     ): String {
         val isCasHost = url.startsWith("$AUTH/")
         val isWebVpnHost = url.startsWith("$WEBVPN_HOST/")
@@ -637,17 +694,31 @@ class SchoolSyncClient(
         while (true) {
             val builder = Request.Builder()
                 .url(targetUrl)
-                .header("Accept", if (isAsset) "*/*" else "application/json, text/plain, */*")
+                .header(
+                    "Accept",
+                    when {
+                        isCasHost -> "application/json"
+                        isAsset -> "*/*"
+                        else -> "application/json, text/plain, */*"
+                    }
+                )
+                .header("Accept-Language", "zh-CN")
                 .header("User-Agent", USER_AGENT)
 
             when {
                 isCasHost -> {
                     builder.header("Referer", WECHAT_REFERER)
+                    builder.header("xweb_xhr", "1")
+                    if (httpMethod == "GET") {
+                        builder.header("Content-Type", "application/x-www-form-urlencoded")
+                    }
                 }
                 isWebVpnHost -> {
                     builder.header("Origin", WEBVPN_HOST)
                     builder.header("Referer", "$WEBVPN_JW_PREFIX/app-web/")
-                    builder.header("token", tokenHeader)
+                    if (tokenHeader.isNotEmpty()) {
+                        builder.header("token", tokenHeader)
+                    }
                     val cookies = buildList {
                         val vpnCookie = credentialStore.buildWebVpnCookieHeader()
                         if (vpnCookie.isNotEmpty()) add(vpnCookie)
@@ -660,18 +731,21 @@ class SchoolSyncClient(
                 else -> {
                     builder.header("Origin", JW)
                     builder.header("Referer", "$JW/app-web/")
-                    builder.header("token", tokenHeader)
+                    if (tokenHeader.isNotEmpty()) {
+                        builder.header("token", tokenHeader)
+                    }
                     if (routingCookie.isNotEmpty()) {
                         builder.header("Cookie", "SVRNAME=$routingCookie")
                     }
                 }
             }
 
-            if (isAsset) {
+            if (httpMethod == "GET") {
                 builder.get()
             } else {
-                val body = (formBody ?: "").toRequestBody(FORM_MEDIA_TYPE)
-                builder.post(body)
+                // Pass ByteArray so OkHttp sends exact `Content-Type: application/x-www-form-urlencoded`
+                val rawBytes = (formBody ?: "").toByteArray(Charsets.UTF_8)
+                builder.post(rawBytes.toRequestBody(FORM_MEDIA_TYPE))
             }
 
             client.newCall(builder.build()).execute().use { response ->
@@ -695,9 +769,9 @@ class SchoolSyncClient(
                         }
                     }
                     if (!isAsset && isAuthEndpoint && isLoginRedirect(location)) {
-                        throw SyncException("auth", "登录态已失效，需重新验证。")
+                        throw SyncException("auth", prefixStage(stageLabel, "登录态已失效，需重新验证。"))
                     }
-                    throw SyncException("redirect", "学校接口返回了跳转，已中止发送凭证。")
+                    throw SyncException("redirect", prefixStage(stageLabel, "学校接口返回了跳转（HTTP $status），已中止发送凭证。"))
                 }
 
                 if (status in RETRYABLE_CODES && !isCasHost && !isAuthEndpoint && retries < 2) {
@@ -706,26 +780,52 @@ class SchoolSyncClient(
                     return@use
                 }
 
+                val text = response.body?.string().orEmpty()
                 if (status == 401 || status == 403 || (isCasHost && status in 400..499 && status != 429)) {
-                    throw SyncException("auth", "鉴权被拒绝（HTTP $status）。")
+                    val serverMsg = extractServerMessage(text)
+                    val detail = if (serverMsg.isNotBlank()) "：$serverMsg" else ""
+                    throw SyncException("auth", prefixStage(stageLabel, "鉴权被拒绝（HTTP $status）$detail"))
                 }
                 if (status >= 500 || status == 429) {
-                    throw SyncException("gateway", "学校网关暂时不可用（HTTP $status）。")
+                    val serverMsg = extractServerMessage(text)
+                    val detail = if (serverMsg.isNotBlank()) "：$serverMsg" else ""
+                    throw SyncException("gateway", prefixStage(stageLabel, "学校网关暂时不可用（HTTP $status）$detail"))
                 }
                 if (status == 408) {
-                    throw SyncException("timeout", "请求超时（HTTP 408）。")
+                    throw SyncException("timeout", prefixStage(stageLabel, "请求超时（HTTP 408）。"))
                 }
                 if (status != 200) {
-                    throw SyncException("http", "非预期 HTTP 状态：$status")
+                    val serverMsg = extractServerMessage(text)
+                    val detail = if (serverMsg.isNotBlank()) "：$serverMsg" else ""
+                    throw SyncException("http", prefixStage(stageLabel, "非预期 HTTP 状态：$status$detail"))
                 }
 
-                val text = response.body?.string().orEmpty()
                 if (text.toByteArray(Charsets.UTF_8).size > ScheduleParser.MAX_CACHE_BYTES) {
-                    throw SyncException("data", "接口响应体积超出限制。")
+                    throw SyncException("data", prefixStage(stageLabel, "接口响应体积超出限制。"))
                 }
                 return text
             }
         }
+    }
+
+    private fun prefixStage(stage: String, message: String): String {
+        return if (stage.isNotBlank()) "[$stage] $message" else message
+    }
+
+    private fun extractServerMessage(rawBody: String, fallback: String = ""): String {
+        val trimmed = rawBody.trim()
+        if (trimmed.isBlank()) return fallback
+        val json = runCatching { JSONObject(trimmed) }.getOrNull()
+        if (json != null) {
+            val dataMsg = json.optJSONObject("data")?.optString("message", "").orEmpty().trim()
+            if (dataMsg.isNotBlank()) return dataMsg
+            for (key in listOf("message", "err_msg", "error_description", "msg", "error")) {
+                val value = json.optString(key, "").trim()
+                if (value.isNotBlank() && value != "null") return value
+            }
+        }
+        val plain = trimmed.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+        return plain.take(120).ifBlank { fallback }
     }
 
     private fun normalize(
@@ -952,7 +1052,7 @@ class SchoolSyncClient(
                 "MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) " +
                 "UnifiedPCWindowsWechat(0xf2542035) XWEB/26134 miniProgram/wx8512297e9286e958"
 
-        private val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded; charset=utf-8".toMediaType()
+        private val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded".toMediaType()
         private val BOOTSTRAP_REGEX = Regex("""BaseContants\.defaultSecret\s*=\s*['"]([^'"\r\n]+)['"]""")
         private val RETRYABLE_CODES = setOf(408, 429, 500, 502, 503, 504)
 
@@ -977,6 +1077,10 @@ class SchoolSyncClient(
         }
 
         fun encodeForm(params: Map<String, String>): String {
+            return encodeFormOrdered(params.keys.sorted().map { it to params.getValue(it) })
+        }
+
+        fun encodeFormOrdered(params: List<Pair<String, String>>): String {
             fun enc(s: String): String {
                 return URLEncoder.encode(s, "UTF-8")
                     .replace("+", "%20")
@@ -987,7 +1091,7 @@ class SchoolSyncClient(
                     .replace("(", "%28")
                     .replace(")", "%29")
             }
-            return params.keys.sorted().joinToString("&") { k -> "${enc(k)}=${enc(params.getValue(k))}" }
+            return params.joinToString("&") { (k, v) -> "${enc(k)}=${enc(v)}" }
         }
 
         fun decodeBase64Utf8(value: String): String {
@@ -1020,6 +1124,60 @@ class SchoolSyncClient(
             } catch (_: Exception) {
                 false
             }
+        }
+    }
+
+    /**
+     * Thread-safe in-memory CookieJar that preserves all CAS (`hscas.hstc.edu.cn`) session cookies
+     * across `smsInit -> smsSend -> smsLogin` and mirrors WebVPN cookies into encrypted storage.
+     */
+    private class PersistentSessionCookieJar(
+        private val credentialStore: CredentialStore
+    ) : CookieJar {
+        private val store = ConcurrentHashMap<String, ConcurrentHashMap<String, Cookie>>()
+
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            if (cookies.isEmpty()) return
+            val hostMap = store.getOrPut(url.host) { ConcurrentHashMap() }
+            val now = System.currentTimeMillis()
+            for (cookie in cookies) {
+                if (cookie.expiresAt < now) {
+                    hostMap.remove(cookie.name)
+                } else {
+                    hostMap[cookie.name] = cookie
+                }
+                if (url.host.endsWith("webvpn.hstc.edu.cn")) {
+                    when (cookie.name) {
+                        "wengine_vpn_ticketwebvpn_hstc_edu_cn" -> if (cookie.value.isNotEmpty()) credentialStore.webVpnTicket = cookie.value
+                        "route" -> if (cookie.value.isNotEmpty()) credentialStore.webVpnRoute = cookie.value
+                        "refresh" -> if (cookie.value.isNotEmpty()) credentialStore.webVpnRefresh = cookie.value
+                    }
+                }
+            }
+        }
+
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            // WebVPN & jwmobile Cookie headers are assembled explicitly in executeRequest
+            if (url.host.endsWith("webvpn.hstc.edu.cn") || url.host.endsWith("jwmobile.hstc.edu.cn")) {
+                return emptyList()
+            }
+            val hostMap = store[url.host] ?: return emptyList()
+            val now = System.currentTimeMillis()
+            val valid = mutableListOf<Cookie>()
+            val expiredKeys = mutableListOf<String>()
+            for ((name, cookie) in hostMap) {
+                if (cookie.expiresAt < now) {
+                    expiredKeys.add(name)
+                } else if (cookie.matches(url)) {
+                    valid.add(cookie)
+                }
+            }
+            expiredKeys.forEach { hostMap.remove(it) }
+            return valid
+        }
+
+        fun clearHost(host: String) {
+            store.remove(host)
         }
     }
 }

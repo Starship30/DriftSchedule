@@ -4,13 +4,14 @@ import androidx.compose.ui.graphics.Color
 import kotlin.math.abs
 
 enum class CourseColorTheme(val key: String, val label: String) {
-    APPLE("apple", "苹果原色"),
+    CLASSIC("classic", "原版默认"),
+    APPLE("apple", "苹果多色"),
     MORANDI("morandi", "莫兰迪"),
     MONOCHROME("monochrome", "黑白灰");
 
     companion object {
         fun fromKey(key: String?): CourseColorTheme {
-            return entries.firstOrNull { it.key == key } ?: APPLE
+            return entries.firstOrNull { it.key == key } ?: CLASSIC
         }
     }
 }
@@ -76,7 +77,11 @@ object CoursePalette {
     )
 
     fun accentColor(title: String, theme: CourseColorTheme, isDark: Boolean): Color {
+        if (theme == CourseColorTheme.CLASSIC) {
+            return if (isDark) Color(0xFF0A84FF) else Color(0xFF007AFF)
+        }
         val list = when (theme) {
+            CourseColorTheme.CLASSIC -> listOf(if (isDark) Color(0xFF0A84FF) else Color(0xFF007AFF))
             CourseColorTheme.APPLE -> if (isDark) appleDark else appleLight
             CourseColorTheme.MORANDI -> if (isDark) morandiDark else morandiLight
             CourseColorTheme.MONOCHROME -> if (isDark) monoDark else monoLight
@@ -88,6 +93,7 @@ object CoursePalette {
     fun cardTintColor(title: String, theme: CourseColorTheme, isDark: Boolean): Color {
         val accent = accentColor(title, theme, isDark)
         val alpha = when (theme) {
+            CourseColorTheme.CLASSIC -> if (isDark) 0.16f else 0.10f
             CourseColorTheme.APPLE -> if (isDark) 0.22f else 0.13f
             CourseColorTheme.MORANDI -> if (isDark) 0.24f else 0.16f
             CourseColorTheme.MONOCHROME -> if (isDark) 0.14f else 0.08f

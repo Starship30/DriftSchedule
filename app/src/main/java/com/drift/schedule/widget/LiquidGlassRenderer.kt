@@ -65,22 +65,25 @@ object LiquidGlassRenderer {
             canvas.save()
             canvas.clipPath(clipPath)
 
-            // Center-crop photo into widget bounds
+            // Center-crop photo into widget bounds with gentle translucency so it blends into the launcher
+            val dimAlpha = AppPreferences(context).widgetBgDimAlpha
             val srcRect = computeCenterCropRect(customPhoto.width, customPhoto.height, w, h)
             val dstRect = RectF(0f, 0f, w.toFloat(), h.toFloat())
-            val photoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            val photoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                alpha = ((1f - dimAlpha * 0.42f) * 255f).toInt().coerceIn(135, 228)
+            }
             canvas.drawBitmap(customPhoto, srcRect, dstRect, photoPaint)
             customPhoto.recycle()
 
-            // Configurable scrim for readability (light mode: bright white veil; dark mode: black veil)
-            val dimAlpha = AppPreferences(context).widgetBgDimAlpha
-            val scrimAlphaInt = (dimAlpha * 255f).toInt().coerceIn(0, 220)
+            // Soft frosted neutral scrim between photo and text for crisp high-contrast legibility
+            val effectiveScrim = (0.36f + dimAlpha * 0.56f).coerceIn(0.32f, 0.86f)
+            val scrimAlphaInt = (effectiveScrim * 255f).toInt().coerceIn(82, 224)
             val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
                 color = if (isDark) {
-                    Color.argb(scrimAlphaInt, 0, 0, 0)
+                    Color.argb(scrimAlphaInt, 18, 18, 20)
                 } else {
-                    Color.argb(scrimAlphaInt, 255, 255, 255)
+                    Color.argb(scrimAlphaInt, 248, 248, 250)
                 }
             }
             canvas.drawRect(dstRect, scrimPaint)
@@ -89,7 +92,7 @@ object LiquidGlassRenderer {
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = strokePx
-                color = if (isDark) Color.argb(54, 255, 255, 255) else Color.argb(145, 255, 255, 255)
+                color = if (isDark) Color.argb(42, 255, 255, 255) else Color.argb(85, 255, 255, 255)
             }
             canvas.drawRoundRect(rect, radiusPx, radiusPx, borderPaint)
             return bitmap

@@ -18,6 +18,7 @@ import com.drift.schedule.MainActivity
 import com.drift.schedule.R
 import com.drift.schedule.data.AppPreferences
 import com.drift.schedule.data.CourseEvent
+import com.drift.schedule.data.CourseNoteRepository
 import com.drift.schedule.data.ScheduleRepository
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -65,6 +66,8 @@ object ClassAutomationManager {
         val prefs = AppPreferences(appContext)
         val autoMute = prefs.autoMuteEnabled
         val ongoingStatus = prefs.ongoingStatusNotificationEnabled
+        val dynamicIsland = prefs.dynamicIslandOverlayEnabled
+        val needsLiveWindow = ongoingStatus || dynamicIsland
 
         if (!autoMute && prefs.isMutedByApp) {
             restoreOriginalAudioState(appContext, prefs)
@@ -72,7 +75,10 @@ object ClassAutomationManager {
         if (!ongoingStatus) {
             cancelOngoingNotification(appContext)
         }
-        if (!autoMute && !ongoingStatus) {
+        if (!dynamicIsland) {
+            DynamicIslandOverlayManager.dismiss(appContext)
+        }
+        if (!autoMute && !needsLiveWindow) {
             cancelNextAlarm(appContext)
             return
         }
@@ -80,6 +86,7 @@ object ClassAutomationManager {
         val schedule = runCatching { ScheduleRepository(appContext).loadSchedule().schedule }.getOrNull()
         if (schedule == null) {
             cancelOngoingNotification(appContext)
+            DynamicIslandOverlayManager.dismiss(appContext)
             cancelNextAlarm(appContext)
             return
         }
@@ -113,8 +120,27 @@ object ClassAutomationManager {
             }
         }
 
-        // 3. Schedule next precise AlarmManager wake-up
-        val nextWake = computeNextWakeTime(now, events, autoMute, ongoingStatus, activeClass, preClass)
+        // 3. Handle Dynamic Island Top Floating Capsule Overlay
+        if (dynamicIsland) {
+            val targetEvent = activeClass ?: preClass
+            if (targetEvent != null) {
+                val noteText = runCatching {
+                    CourseNoteRepository(appContext).loadAll().resolveFor(targetEvent)?.text
+                }.getOrNull()
+                DynamicIslandOverlayManager.showOrUpdate(
+                    context = appContext,
+                    event = targetEvent,
+                    now = now,
+                    isOngoing = activeClass != null,
+                    noteText = noteText
+                )
+            } else {
+                DynamicIslandOverlayManager.dismiss(appContext)
+            }
+        }
+
+        // 4. Schedule next precise AlarmManager wake-up
+        val nextWake = computeNextWakeTime(now, events, autoMute, needsLiveWindow, activeClass, preClass)
         if (nextWake != null) {
             scheduleExactOrIdleAlarm(appContext, nextWake)
         } else {

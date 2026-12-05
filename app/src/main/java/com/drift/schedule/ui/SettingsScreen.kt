@@ -44,7 +44,6 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -77,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.drift.schedule.BuildConfig
 import com.drift.schedule.automation.ClassAutomationManager
+import com.drift.schedule.automation.DynamicIslandOverlayManager
 import com.drift.schedule.data.ScheduleRepository
 import com.drift.schedule.ui.theme.CourseColorTheme
 import com.drift.schedule.ui.theme.IosPillTextField
@@ -88,8 +88,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-// Extracted feedback URL constant for easy future customization
-const val FEEDBACK_ISSUES_URL = "https://github.com/CaoLiang114/DriftSchedule/issues/new"
+const val FEEDBACK_EMAIL = "rex.zhuang401@gmail.com"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -454,7 +453,7 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "课中实时状态条",
+                        text = "状态栏常驻进度通知",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.textPrimary
@@ -476,6 +475,48 @@ fun SettingsScreen(
                             notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
                             viewModel.setOngoingStatusNotificationEnabled(wantEnable)
+                        }
+                    }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "顶部胶囊浮窗（仿灵动岛）",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "上课前 15 分钟至下课在顶部状态栏显示极简黑色胶囊，点击可展开教室与备注。",
+                        fontSize = 12.sp,
+                        color = palette.textSecondary
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                IosSwitch(
+                    checked = state.dynamicIslandOverlayEnabled,
+                    onCheckedChange = { wantEnable ->
+                        if (wantEnable && !DynamicIslandOverlayManager.canDrawOverlays(context)) {
+                            Toast.makeText(context, "请先开启“显示在其他应用上层”悬浮窗权限", Toast.LENGTH_LONG).show()
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            runCatching { context.startActivity(intent) }
+                        } else {
+                            viewModel.setDynamicIslandOverlayEnabled(wantEnable)
                         }
                     }
                 )
@@ -554,18 +595,6 @@ fun SettingsScreen(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Save 9:16 Liquid Glass Schedule Wallpaper
-            IosNavigationRow(
-                icon = Icons.Rounded.Wallpaper,
-                title = "保存课表壁纸（9:16）",
-                subtitle = "生成当前周高清液态玻璃锁屏课表图并存至相册",
-                onClick = { viewModel.exportScheduleWallpaper(palette.isDark) }
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
             HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -1101,10 +1130,11 @@ fun SettingsScreen(
         }
     }
 
-    // Feedback Action Bottom Sheet (GitHub Issues or System Share/Email with diagnostics)
+    // Feedback Email Bottom Sheet (direct issue description + mailto:rex.zhuang401@gmail.com + copy fallback)
     if (showFeedbackSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val diagSummary = remember { buildDeviceDiagnostics() }
+        var feedbackDesc by remember { mutableStateOf("") }
 
         ModalBottomSheet(
             onDismissRequest = { showFeedbackSheet = false },
@@ -1125,36 +1155,53 @@ fun SettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "将自动附带以下环境信息（不含账号与私人课表）：\n$diagSummary",
+                    text = "收件箱：$FEEDBACK_EMAIL\n发送时将自动附带以下设备信息（不含账号与私人课表）：\n$diagSummary",
                     fontSize = 12.sp,
                     color = palette.textSecondary
                 )
 
+                Spacer(modifier = Modifier.height(12.dp))
+
+                IosPillTextField(
+                    value = feedbackDesc,
+                    onValueChange = { feedbackDesc = it },
+                    placeholder = "请简述你遇到的问题或改进建议…",
+                    singleLine = false
+                )
+
                 Spacer(modifier = Modifier.height(14.dp))
 
-                IosNavigationRow(
-                    icon = Icons.Rounded.BugReport,
-                    title = "前往 GitHub Issues 提交",
-                    subtitle = "在浏览器打开预填好环境信息的反馈页",
-                    onClick = {
-                        showFeedbackSheet = false
-                        openGithubFeedback(context, diagSummary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(FEEDBACK_EMAIL))
+                            Toast.makeText(context, "已复制邮箱：$FEEDBACK_EMAIL", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("复制邮箱地址")
                     }
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-                HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
-                Spacer(modifier = Modifier.height(6.dp))
-
-                IosNavigationRow(
-                    icon = Icons.Rounded.Share,
-                    title = "通过邮件 / 系统分享发送",
-                    subtitle = "调用邮件或其他应用发送诊断信息",
-                    onClick = {
-                        showFeedbackSheet = false
-                        shareFeedbackDiagnostics(context, diagSummary)
+                    Button(
+                        onClick = {
+                            val sent = openEmailFeedback(context, feedbackDesc.trim(), diagSummary)
+                            if (sent) {
+                                showFeedbackSheet = false
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "未检测到邮件应用，可点击“复制邮箱地址”手动发送",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("发送邮件反馈")
                     }
-                )
+                }
 
                 Spacer(modifier = Modifier.height(14.dp))
             }
@@ -1169,30 +1216,25 @@ private fun buildDeviceDiagnostics(): String {
         "设备型号：$device"
 }
 
-private fun openGithubFeedback(context: Context, diagnostics: String) {
-    val title = URLEncoder.encode("[反馈] DriftSchedule v${BuildConfig.VERSION_NAME}", "UTF-8")
-    val body = URLEncoder.encode(
-        "### 问题描述\n请描述你遇到的问题或建议：\n\n### 环境信息\n$diagnostics\n",
-        "UTF-8"
+private fun openEmailFeedback(context: Context, description: String, diagnostics: String): Boolean {
+    val subject = "DriftSchedule v${BuildConfig.VERSION_NAME} 问题反馈"
+    val bodyText = buildString {
+        appendLine("【问题描述】")
+        appendLine(description.ifBlank { "（请在此补充问题描述）" })
+        appendLine()
+        appendLine("【设备与版本信息】")
+        append(diagnostics)
+    }
+    val mailtoUri = Uri.parse(
+        "mailto:$FEEDBACK_EMAIL?subject=${Uri.encode(subject)}&body=${Uri.encode(bodyText)}"
     )
-    val url = "$FEEDBACK_ISSUES_URL?title=$title&body=$body"
-    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+    val intent = Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    runCatching { context.startActivity(intent) }
-}
-
-private fun shareFeedbackDiagnostics(context: Context, diagnostics: String) {
-    val text = "【DriftSchedule 问题反馈】\n请在此描述问题：\n\n---\n$diagnostics"
-    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, "DriftSchedule v${BuildConfig.VERSION_NAME} 问题反馈")
-        putExtra(Intent.EXTRA_TEXT, text)
-    }
-    val chooser = Intent.createChooser(sendIntent, "发送问题反馈").apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    runCatching { context.startActivity(chooser) }
+    return runCatching {
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
 }
 
 @Composable
