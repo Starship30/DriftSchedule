@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -109,7 +110,7 @@ fun SettingsScreen(
     }
 
     val widgetBgPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
             viewModel.setWidgetBackgroundUri(uri)
@@ -322,7 +323,11 @@ fun SettingsScreen(
                 icon = Icons.Rounded.Image,
                 title = "小组件自定义背景图",
                 subtitle = if (state.hasCustomWidgetBg) "已启用自定义图片（点击更换）" else "从相册选择图片作为 2×2 / 4×2 / 4×4 背景",
-                onClick = { widgetBgPicker.launch("image/*") }
+                onClick = {
+                    widgetBgPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }
             )
 
             if (state.hasCustomWidgetBg) {

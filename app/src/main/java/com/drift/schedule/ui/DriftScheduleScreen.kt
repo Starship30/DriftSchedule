@@ -73,8 +73,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -356,7 +360,43 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                                     }
                                 }
                         ) {
-                            // Inner interactive liquid glass pill (1:1 finger tracking + 1.05x press lens scale)
+                            // Layer 1 (Bottom): Neutral gray Tabs (visible outside the moving glass filter)
+                            val inactiveColor = if (palette.isDark) Color(0xFFAEAEB2) else Color(0xFF48484A)
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                tabs.forEach { tab ->
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxSize(),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = tab.icon,
+                                            contentDescription = tab.label,
+                                            tint = inactiveColor,
+                                            modifier = Modifier.size(25.dp)
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = tab.label,
+                                            color = inactiveColor,
+                                            style = TextStyle(
+                                                fontSize = 11.sp,
+                                                lineHeight = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                            ),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Layer 2 (Middle): Draggable thick-glass selection capsule (1:1 tracking + 1.05x press scale)
                             Box(
                                 modifier = Modifier
                                     .offset { IntOffset(indicatorOffsetPx.value.roundToInt(), 0) }
@@ -368,51 +408,72 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                                     }
                                     .clip(CircleShape)
                                     .background(
-                                        if (palette.isDark) Color.White.copy(alpha = if (isDragging) 0.18f else 0.14f)
-                                        else Color.Black.copy(alpha = if (isDragging) 0.08f else 0.06f)
+                                        if (palette.isDark) Color.White.copy(alpha = if (isDragging) 0.16f else 0.12f)
+                                        else Color.White.copy(alpha = if (isDragging) 0.56f else 0.44f)
                                     )
                                     .border(
                                         BorderStroke(
-                                            0.5.dp,
-                                            if (palette.isDark) Color.White.copy(alpha = 0.18f)
-                                            else Color.White.copy(alpha = 0.88f)
+                                            1.dp,
+                                            if (palette.isDark) Color.White.copy(alpha = 0.28f)
+                                            else Color.White.copy(alpha = 0.92f)
                                         ),
                                         CircleShape
                                     )
                             )
 
+                            // Layer 3 (Top): iOS Blue Tabs dynamically clipped to the moving capsule's exact real-time Path
                             Row(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .drawWithContent {
+                                        val cx = indicatorOffsetPx.value + tabWidthPx * 0.5f
+                                        val cy = size.height * 0.5f
+                                        val scaledW = tabWidthPx * pillScale
+                                        val scaledH = size.height * pillScale
+                                        val radius = scaledH * 0.5f
+                                        val clip = Path().apply {
+                                            addRoundRect(
+                                                RoundRect(
+                                                    left = cx - scaledW * 0.5f,
+                                                    top = cy - scaledH * 0.5f,
+                                                    right = cx + scaledW * 0.5f,
+                                                    bottom = cy + scaledH * 0.5f,
+                                                    cornerRadius = CornerRadius(radius, radius)
+                                                )
+                                            )
+                                        }
+                                        clipPath(clip) {
+                                            this@drawWithContent.drawContent()
+                                        }
+                                    },
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                tabs.forEachIndexed { index, tab ->
-                                    val selected = index == activeVisualIndex
-                                    val itemColor = when {
-                                        selected -> palette.accent
-                                        palette.isDark -> Color(0xFFAEAEB2)
-                                        else -> Color(0xFF48484A)
-                                    }
+                                tabs.forEach { tab ->
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .fillMaxSize(),
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                scaleX = 1.03f
+                                                scaleY = 1.03f
+                                            },
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.Center
                                     ) {
                                         Icon(
                                             imageVector = tab.icon,
-                                            contentDescription = tab.label,
-                                            tint = itemColor,
+                                            contentDescription = null,
+                                            tint = palette.accent,
                                             modifier = Modifier.size(25.dp)
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
                                             text = tab.label,
-                                            color = itemColor,
+                                            color = palette.accent,
                                             style = TextStyle(
                                                 fontSize = 11.sp,
                                                 lineHeight = 13.sp,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                fontWeight = FontWeight.SemiBold,
                                                 platformStyle = PlatformTextStyle(includeFontPadding = false)
                                             ),
                                             maxLines = 1

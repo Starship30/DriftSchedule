@@ -2,6 +2,7 @@ package com.drift.schedule.ui
 
 import android.app.Application
 import android.net.Uri
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.drift.schedule.data.AccountCredentials
@@ -107,7 +108,13 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                 }
                 WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
             }.onFailure { err ->
-                _uiState.update { it.copy(snackbarMessage = "设置背景图失败：${err.message}") }
+                val detail = err.localizedMessage ?: err.javaClass.simpleName
+                Toast.makeText(
+                    getApplication(),
+                    "设置小组件背景图失败：$detail",
+                    Toast.LENGTH_LONG
+                ).show()
+                _uiState.update { it.copy(snackbarMessage = "设置背景图失败：$detail") }
             }
         }
     }

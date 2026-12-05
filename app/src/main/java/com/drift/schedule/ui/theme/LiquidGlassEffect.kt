@@ -63,19 +63,21 @@ object LiquidGlassSupport {
 }
 
 /**
- * Crystal-clear Apple iOS 26 Liquid Glass AGSL RuntimeShader (API 33+):
- * - Preserves backdrop brightness cleanly (never darkens transparent pixels!)
- * - Real curved-lens SDF edge refraction + subtle RGB dispersion
- * - Crisp pure-white directional Fresnel specular rim
+ * Apple Music iOS 26 Thick Liquid Glass AGSL RuntimeShader (API 33+):
+ * - Center region: crystal-clear with minimal tint (never muddy gray)
+ * - Outer bevel band (8dp-14dp): strong nonlinear inward UV refraction along SDF normal
+ * - Chromatic aberration: RGB channel offset along normal inside the bevel band
+ * - Crisp 1dp directional specular rim (top-left primary + bottom-right secondary)
  */
 private const val LIQUID_GLASS_LENS_AGSL = """
     uniform shader content;
     uniform float2 resolution;
     uniform float cornerRadius;
     uniform float isDark;
+    uniform float bevelPx;
     uniform float refractPx;
     uniform float dispersionPx;
-    uniform float lensZoom;
+    uniform float rimPx;
 
     float sdRoundedBox(float2 p, float2 b, float r) {
         float2 q = abs(p) - b + float2(r);
@@ -89,18 +91,21 @@ private const val LIQUID_GLASS_LENS_AGSL = """
         float r = min(cornerRadius, min(halfSize.x, halfSize.y));
         float dist = sdRoundedBox(p, halfSize, r);
 
-        float eps = 2.0;
+        // SDF gradient -> outward surface normal
+        float eps = 1.5;
         float dx = sdRoundedBox(p + float2(eps, 0.0), halfSize, r) - sdRoundedBox(p - float2(eps, 0.0), halfSize, r);
         float dy = sdRoundedBox(p + float2(0.0, eps), halfSize, r) - sdRoundedBox(p - float2(0.0, eps), halfSize, r);
         float2 normal = normalize(float2(dx, dy) + float2(0.0001));
 
-        float bevelWidth = clamp(min(size.x, size.y) * 0.30, 14.0, 30.0);
-        float bevel = clamp(1.0 - (-dist / bevelWidth), 0.0, 1.0);
-        float curve = pow(bevel, 2.0);
+        // Bevel ring (8dp-14dp inside perimeter): strong nonlinear lens bend
+        float bWidth = clamp(bevelPx, 10.0, min(halfSize.x, halfSize.y));
+        float bevel = clamp(1.0 - (-dist / bWidth), 0.0, 1.0);
+        float bendCurve = pow(bevel, 1.85);
+        float dispCurve = pow(bevel, 2.25);
 
-        float2 zoomedCoord = halfSize + p / max(lensZoom, 1.0);
-        float2 baseCoord = zoomedCoord - normal * (curve * refractPx);
-        float2 dispVec = normal * (pow(bevel, 2.4) * dispersionPx);
+        // Pull background pixels inward along normal to mimic thick convex glass rim
+        float2 baseCoord = fragCoord - normal * (bendCurve * refractPx);
+        float2 dispVec = normal * (dispCurve * dispersionPx);
 
         float2 maxCoord = size - float2(1.0);
         float2 cR = clamp(baseCoord - dispVec, float2(0.0), maxCoord);
@@ -111,17 +116,20 @@ private const val LIQUID_GLASS_LENS_AGSL = """
         half4 sG = content.eval(cG);
         half4 sB = content.eval(cB);
 
-        // Preserve exact backdrop alpha so transparent regions never turn muddy gray
         half alpha = sG.a;
-        half3 refracted = half3(sR.r, sG.g, sB.b);
+        half3 rgb = half3(sR.r, sG.g, sB.b);
 
-        float topLeftLight = clamp(dot(normal, normalize(float2(-0.70, -0.72))), 0.0, 1.0);
-        float bottomRightBounce = clamp(dot(normal, normalize(float2(0.68, 0.73))), 0.0, 1.0);
-        float rimBand = smoothstep(2.8, 0.0, abs(dist + 1.0));
-        float rimGlow = rimBand * (0.22 + 0.78 * pow(topLeftLight, 2.0) + 0.30 * pow(bottomRightBounce, 2.0));
+        // Subtle physical glass thickness sheen in the bevel (pure white, zero gray fog)
+        float bevelSheen = pow(bevel, 3.0) * (isDark > 0.5 ? 0.08 : 0.14);
 
-        half specStrength = half(isDark > 0.5 ? 0.32 : 0.75);
-        half3 finalRgb = clamp(refracted + half3(rimGlow) * specStrength, half3(0.0), half3(1.0));
+        // Crisp 1dp directional specular rim (top-left primary + bottom-right bounce)
+        float topLeft = clamp(dot(normal, normalize(float2(-0.70, -0.71))), 0.0, 1.0);
+        float bottomRight = clamp(dot(normal, normalize(float2(0.70, 0.71))), 0.0, 1.0);
+        float rimMask = smoothstep(rimPx * 1.45, 0.0, abs(dist + rimPx * 0.55));
+        float rimIntensity = rimMask * (0.28 + 0.72 * pow(topLeft, 1.7) + 0.48 * pow(bottomRight, 1.8));
+
+        half rimStrength = half(isDark > 0.5 ? 0.48 : 0.92);
+        half3 finalRgb = clamp(rgb + half3(bevelSheen) + half3(rimIntensity) * rimStrength, half3(0.0), half3(1.0));
 
         return half4(finalRgb, alpha);
     }
@@ -194,24 +202,25 @@ fun FloatingGlassBar(
     var barRootOffset by remember { mutableStateOf(Offset.Zero) }
     var barSize by remember { mutableStateOf(IntSize.Zero) }
 
+    // Ultra-low tint veil (Light: White 0.10f / Dark: Black 0.18f) for crystal-clear Apple Music glass
     val glassVeil = if (palette.isDark) {
-        Color.Black.copy(alpha = 0.25f)
+        Color.Black.copy(alpha = 0.18f)
     } else {
-        Color.White.copy(alpha = 0.20f)
+        Color.White.copy(alpha = 0.10f)
     }
     val rimColor = if (palette.isDark) {
-        Color.White.copy(alpha = 0.18f)
+        Color.White.copy(alpha = 0.24f)
     } else {
-        Color.White.copy(alpha = 0.85f)
+        Color.White.copy(alpha = 0.90f)
     }
 
     Box(
         modifier = modifier
             .shadow(
-                elevation = if (palette.isDark) 10.dp else 14.dp,
+                elevation = if (palette.isDark) 12.dp else 16.dp,
                 shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.45f else 0.09f),
-                spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.50f else 0.12f)
+                ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.45f else 0.10f),
+                spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.52f else 0.14f)
             )
             .onGloballyPositioned { coords ->
                 barRootOffset = coords.positionInRoot()
@@ -226,17 +235,17 @@ fun FloatingGlassBar(
                 size = barSize,
                 cornerRadius = cornerRadius,
                 isDark = palette.isDark,
-                blurDp = 12.dp,
-                refractPx = 15f,
-                dispersionPx = 2.4f,
-                lensZoom = 1.0f,
+                blurDp = 5.dp,
+                bevelDp = 12.dp,
+                refractDp = 11.dp,
+                dispersionDp = 2.0.dp,
                 modifier = Modifier.matchParentSize()
             )
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .background(glassVeil)
-                    .border(BorderStroke(0.6.dp, rimColor), shape)
+                    .border(BorderStroke(1.dp, rimColor), shape)
             )
         } else {
             val fallbackFill = if (palette.isDark) {
@@ -265,23 +274,28 @@ private fun RealLensBlurBackdrop(
     cornerRadius: Dp,
     isDark: Boolean,
     blurDp: Dp,
-    refractPx: Float,
-    dispersionPx: Float,
-    lensZoom: Float,
+    bevelDp: Dp,
+    refractDp: Dp,
+    dispersionDp: Dp,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
     val radiusPx = with(density) { cornerRadius.toPx() }
     val blurRadiusPx = with(density) { blurDp.toPx() }
+    val bevelPx = with(density) { bevelDp.toPx() }
+    val refractPx = with(density) { refractDp.toPx() }
+    val dispersionPx = with(density) { dispersionDp.toPx() }
+    val rimPx = with(density) { 1.dp.toPx() }
 
     val shader = remember { RuntimeShader(LIQUID_GLASS_LENS_AGSL) }
-    val renderEffect = remember(size, radiusPx, blurRadiusPx, isDark, refractPx, dispersionPx, lensZoom) {
+    val renderEffect = remember(size, radiusPx, blurRadiusPx, isDark, bevelPx, refractPx, dispersionPx, rimPx) {
         shader.setFloatUniform("resolution", size.width.toFloat(), size.height.toFloat())
         shader.setFloatUniform("cornerRadius", radiusPx)
         shader.setFloatUniform("isDark", if (isDark) 1f else 0f)
+        shader.setFloatUniform("bevelPx", bevelPx)
         shader.setFloatUniform("refractPx", refractPx)
         shader.setFloatUniform("dispersionPx", dispersionPx)
-        shader.setFloatUniform("lensZoom", lensZoom)
+        shader.setFloatUniform("rimPx", rimPx)
         val refract = RenderEffect.createRuntimeShaderEffect(shader, "content")
         val chained = if (blurRadiusPx > 0.5f) {
             val blur = RenderEffect.createBlurEffect(
