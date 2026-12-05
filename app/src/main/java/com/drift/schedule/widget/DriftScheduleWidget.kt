@@ -9,6 +9,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
@@ -75,6 +76,7 @@ internal object IosWidgetColors {
 
 internal object WidgetDayStateKeys {
     val DAY_OFFSET = intPreferencesKey("day_offset")
+    val SCHEDULE_SOURCE = stringPreferencesKey("schedule_source")
     val PARAM_DELTA = ActionParameters.Key<Int>("delta")
 }
 
@@ -97,7 +99,9 @@ class DriftScheduleWidget : GlanceAppWidget() {
     )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val cached = ScheduleRepository(context).loadSchedule()
+        val repo = ScheduleRepository(context)
+        val selfCached = repo.loadSchedule(ScheduleRepository.SOURCE_SELF)
+        val partnerCached = if (repo.hasPartnerSchedule()) repo.loadSchedule(ScheduleRepository.SOURCE_PARTNER) else null
         val notes = CourseNoteRepository(context).loadAll()
         val liquidGlassEnabled = AppPreferences(context).liquidGlassEnabled
         val now = LocalDateTime.now()
@@ -105,11 +109,15 @@ class DriftScheduleWidget : GlanceAppWidget() {
         provideContent {
             val prefs = currentState<Preferences>()
             val dayOffset = prefs[WidgetDayStateKeys.DAY_OFFSET] ?: 0
+            val source = prefs[WidgetDayStateKeys.SCHEDULE_SOURCE] ?: ScheduleRepository.SOURCE_SELF
+            val isPartner = source == ScheduleRepository.SOURCE_PARTNER && partnerCached != null
+            val activeCached = if (isPartner) partnerCached!! else selfCached
             DriftWidget4x2Content(
-                cached = cached,
+                cached = activeCached,
                 notes = notes,
                 now = now,
                 dayOffset = dayOffset,
+                isPartner = isPartner,
                 liquidGlassEnabled = liquidGlassEnabled
             )
         }
@@ -164,6 +172,7 @@ private fun DriftWidget4x2Content(
     notes: CourseNotesSnapshot,
     now: LocalDateTime,
     dayOffset: Int,
+    isPartner: Boolean,
     liquidGlassEnabled: Boolean
 ) {
     val context = LocalContext.current
@@ -249,6 +258,7 @@ private fun DriftWidget4x2Content(
 
                 Spacer(modifier = GlanceModifier.width(5.dp))
 
+                val partnerTag = if (isPartner) "TA · " else ""
                 val prefix = when {
                     dayOffset == 0 && view.isTomorrow -> "明日预告 · "
                     dayOffset == -1 -> "昨天 · "
@@ -257,7 +267,7 @@ private fun DriftWidget4x2Content(
                     else -> ""
                 }
                 val weekSuffix = if (view.weekNumber > 0) " · 第${view.weekNumber}周" else ""
-                val titleText = "${prefix}${view.displayDate.monthValue}月${view.displayDate.dayOfMonth}日 周${weekdayChinese(view.displayDate.dayOfWeek)}$weekSuffix"
+                val titleText = "${partnerTag}${prefix}${view.displayDate.monthValue}月${view.displayDate.dayOfMonth}日 周${weekdayChinese(view.displayDate.dayOfWeek)}$weekSuffix"
 
                 Text(
                     text = titleText,

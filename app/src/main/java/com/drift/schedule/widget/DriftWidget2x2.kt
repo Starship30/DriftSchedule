@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.Preferences
 import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
@@ -23,6 +24,7 @@ import androidx.glance.appwidget.appWidgetBackground
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
+import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
@@ -35,6 +37,8 @@ import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
+import androidx.glance.state.GlanceStateDefinition
+import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
@@ -44,6 +48,7 @@ import com.drift.schedule.data.AppPreferences
 import com.drift.schedule.data.ScheduleRepository
 import com.drift.schedule.data.WidgetDayView
 import com.drift.schedule.data.computeWidgetView
+import com.drift.schedule.data.weekdayChinese
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
 
@@ -54,6 +59,8 @@ import java.time.temporal.ChronoUnit
  */
 class DriftWidget2x2 : GlanceAppWidget() {
 
+    override val stateDefinition: GlanceStateDefinition<*> = PreferencesGlanceStateDefinition
+
     override val sizeMode: SizeMode = SizeMode.Responsive(
         setOf(
             DpSize(110.dp, 110.dp),
@@ -63,15 +70,22 @@ class DriftWidget2x2 : GlanceAppWidget() {
     )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val cached = ScheduleRepository(context).loadSchedule()
+        val repo = ScheduleRepository(context)
+        val selfCached = repo.loadSchedule(ScheduleRepository.SOURCE_SELF)
+        val partnerCached = if (repo.hasPartnerSchedule()) repo.loadSchedule(ScheduleRepository.SOURCE_PARTNER) else null
         val liquidGlassEnabled = AppPreferences(context).liquidGlassEnabled
         val now = LocalDateTime.now()
-        val view = computeWidgetView(cached.schedule, now)
 
         provideContent {
+            val prefs = currentState<Preferences>()
+            val source = prefs[WidgetDayStateKeys.SCHEDULE_SOURCE] ?: ScheduleRepository.SOURCE_SELF
+            val isPartner = source == ScheduleRepository.SOURCE_PARTNER && partnerCached != null
+            val activeCached = if (isPartner) partnerCached!! else selfCached
+            val view = computeWidgetView(activeCached.schedule, now)
             DriftWidget2x2Content(
                 view = view,
                 now = now,
+                isPartner = isPartner,
                 liquidGlassEnabled = liquidGlassEnabled
             )
         }
@@ -93,6 +107,7 @@ class DriftWidget2x2Receiver : GlanceAppWidgetReceiver() {
 private fun DriftWidget2x2Content(
     view: WidgetDayView,
     now: LocalDateTime,
+    isPartner: Boolean,
     liquidGlassEnabled: Boolean
 ) {
     val context = LocalContext.current
@@ -113,7 +128,7 @@ private fun DriftWidget2x2Content(
     val nextCourse = view.courses.firstOrNull { !it.start.isAfter(now) && it.end.isAfter(now) }
         ?: view.courses.firstOrNull()
 
-    val statusText = when {
+    val baseStatus = when {
         nextCourse == null -> "无课"
         view.isTomorrow -> "明日首节"
         !nextCourse.start.isAfter(now) -> "进行中"
@@ -121,6 +136,11 @@ private fun DriftWidget2x2Content(
             val mins = maxOf(1L, ChronoUnit.MINUTES.between(now, nextCourse.start) + 1L)
             "${mins}分钟后"
         }
+    }
+    val statusText = if (isPartner) {
+        "TA · 周${weekdayChinese(view.displayDate.dayOfWeek)} $baseStatus"
+    } else {
+        baseStatus
     }
 
     Box(

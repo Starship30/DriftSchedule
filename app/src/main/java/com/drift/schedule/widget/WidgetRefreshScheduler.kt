@@ -14,9 +14,12 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.drift.schedule.automation.ClassAutomationManager
 import com.drift.schedule.data.AppPreferences
 import com.drift.schedule.data.CredentialStore
+import com.drift.schedule.data.PartnerSyncFetchResult
 import com.drift.schedule.data.ScheduleRepository
+import com.drift.schedule.data.ScheduleShareClient
 import com.drift.schedule.data.SchoolSyncClient
 import com.drift.schedule.data.SyncResult
 import com.drift.schedule.data.nextTransitionTime
@@ -96,6 +99,39 @@ class DailyAutoSyncWorker(
             }
             if (result is SyncResult.Success) {
                 appPrefs.lastAutoSyncMillis = System.currentTimeMillis()
+                // Auto-push updated own schedule if long-term sharing is enabled (never uploads notes)
+                if (appPrefs.autoShareMyScheduleEnabled &&
+                    credStore.myShareSyncId.isNotBlank() &&
+                    credStore.myShareWriteToken.isNotBlank()
+                ) {
+                    ScheduleShareClient.pushSyncSchedule(
+                        syncId = credStore.myShareSyncId,
+                        writeToken = credStore.myShareWriteToken,
+                        rawJson = result.schedule.rawJson,
+                        configuredBaseUrl = appPrefs.shareApiBaseUrl
+                    )
+                }
+            }
+        }
+
+        // Pull subscribed partner schedule if bound to an 8-char syncId
+        val partnerSyncId = appPrefs.partnerSyncId
+        if (partnerSyncId.isNotBlank()) {
+            when (val partnerRes = ScheduleShareClient.fetchSyncSchedule(
+                syncId = partnerSyncId,
+                since = appPrefs.partnerUpdatedAt,
+                configuredBaseUrl = appPrefs.shareApiBaseUrl
+            )) {
+                is PartnerSyncFetchResult.Updated -> {
+                    if (repo.savePartnerJson(partnerRes.rawJson).isSuccess) {
+                        appPrefs.partnerUpdatedAt = partnerRes.updatedAt
+                        appPrefs.partnerShareStopped = false
+                    }
+                }
+                is PartnerSyncFetchResult.Stopped -> {
+                    appPrefs.partnerShareStopped = true
+                }
+                else -> Unit
             }
         }
 
@@ -195,11 +231,55 @@ object WidgetRefreshScheduler {
         }
     }
 
+    suspend fun setWidgetScheduleSource(context: Context, widgetType: String, source: String) {
+        val appContext = context.applicationContext
+        val manager = GlanceAppWidgetManager(appContext)
+        when (widgetType) {
+            "2x2" -> {
+                runCatching {
+                    for (id in manager.getGlanceIds(DriftWidget2x2::class.java)) {
+                        updateAppWidgetState(appContext, PreferencesGlanceStateDefinition, id) { prefs ->
+                            prefs.toMutablePreferences().apply {
+                                this[WidgetDayStateKeys.SCHEDULE_SOURCE] = source
+                            }
+                        }
+                    }
+                    DriftWidget2x2().updateAll(appContext)
+                }
+            }
+            "4x2" -> {
+                runCatching {
+                    for (id in manager.getGlanceIds(DriftScheduleWidget::class.java)) {
+                        updateAppWidgetState(appContext, PreferencesGlanceStateDefinition, id) { prefs ->
+                            prefs.toMutablePreferences().apply {
+                                this[WidgetDayStateKeys.SCHEDULE_SOURCE] = source
+                            }
+                        }
+                    }
+                    DriftScheduleWidget().updateAll(appContext)
+                }
+            }
+            "4x4" -> {
+                runCatching {
+                    for (id in manager.getGlanceIds(DriftWidget4x4::class.java)) {
+                        updateAppWidgetState(appContext, PreferencesGlanceStateDefinition, id) { prefs ->
+                            prefs.toMutablePreferences().apply {
+                                this[WidgetDayStateKeys.SCHEDULE_SOURCE] = source
+                            }
+                        }
+                    }
+                    DriftWidget4x4().updateAll(appContext)
+                }
+            }
+        }
+    }
+
     suspend fun updateAllWidgets(context: Context) {
         val appContext = context.applicationContext
         runCatching { DriftWidget2x2().updateAll(appContext) }
         runCatching { DriftScheduleWidget().updateAll(appContext) }
         runCatching { DriftWidget4x4().updateAll(appContext) }
+        runCatching { ClassAutomationManager.evaluateAndSchedule(appContext) }
     }
 
     suspend fun refreshNowAndScheduleNext(context: Context) {

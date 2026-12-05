@@ -9,7 +9,25 @@ class ScheduleRepository(private val context: Context) {
     private val cacheFile: File
         get() = File(context.filesDir, CACHE_FILE_NAME)
 
-    fun loadSchedule(): CachedSchedule {
+    private val partnerCacheFile: File
+        get() = File(context.filesDir, PARTNER_CACHE_FILE_NAME)
+
+    fun loadSchedule(source: String = SOURCE_SELF): CachedSchedule {
+        if (source == SOURCE_PARTNER) {
+            val pFile = partnerCacheFile
+            if (pFile.exists()) {
+                runCatching {
+                    val text = pFile.readText(Charsets.UTF_8)
+                    val parsed = ScheduleParser.parseScheduleJson(text)
+                    return CachedSchedule(
+                        rawJson = text,
+                        schedule = parsed,
+                        rawOverrides = ScheduleParser.rawMember(text, "overrides"),
+                        isDemo = false
+                    )
+                }
+            }
+        }
         val file = cacheFile
         if (file.exists()) {
             runCatching {
@@ -24,6 +42,31 @@ class ScheduleRepository(private val context: Context) {
             }
         }
         return loadDemoSchedule()
+    }
+
+    fun hasPartnerSchedule(): Boolean = partnerCacheFile.exists()
+
+    fun savePartnerJson(rawJson: String): Result<CachedSchedule> {
+        return runCatching {
+            val parsed = ScheduleParser.parseScheduleJson(rawJson)
+            val target = partnerCacheFile
+            val tmp = File(context.filesDir, "$PARTNER_CACHE_FILE_NAME.tmp")
+            tmp.writeText(rawJson, Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                target.writeText(rawJson, Charsets.UTF_8)
+                tmp.delete()
+            }
+            CachedSchedule(
+                rawJson = rawJson,
+                schedule = parsed,
+                rawOverrides = ScheduleParser.rawMember(rawJson, "overrides"),
+                isDemo = false
+            )
+        }
+    }
+
+    fun clearPartnerSchedule() {
+        partnerCacheFile.delete()
     }
 
     fun loadDemoSchedule(): CachedSchedule {
@@ -116,7 +159,10 @@ class ScheduleRepository(private val context: Context) {
     }
 
     companion object {
+        const val SOURCE_SELF = "self"
+        const val SOURCE_PARTNER = "partner"
         private const val CACHE_FILE_NAME = "hsnu_schedule_cache.json"
+        private const val PARTNER_CACHE_FILE_NAME = "partner_schedule.json"
         private const val DEFAULT_ASSET_NAME = "default_schedule.json"
     }
 }

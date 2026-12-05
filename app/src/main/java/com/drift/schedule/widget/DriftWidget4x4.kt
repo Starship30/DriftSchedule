@@ -78,7 +78,9 @@ class DriftWidget4x4 : GlanceAppWidget() {
     )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val cached = ScheduleRepository(context).loadSchedule()
+        val repo = ScheduleRepository(context)
+        val selfCached = repo.loadSchedule(ScheduleRepository.SOURCE_SELF)
+        val partnerCached = if (repo.hasPartnerSchedule()) repo.loadSchedule(ScheduleRepository.SOURCE_PARTNER) else null
         val notes = CourseNoteRepository(context).loadAll()
         val liquidGlassEnabled = AppPreferences(context).liquidGlassEnabled
         val now = LocalDateTime.now()
@@ -86,11 +88,15 @@ class DriftWidget4x4 : GlanceAppWidget() {
         provideContent {
             val prefs = currentState<Preferences>()
             val dayOffset = prefs[WidgetDayStateKeys.DAY_OFFSET] ?: 0
+            val source = prefs[WidgetDayStateKeys.SCHEDULE_SOURCE] ?: ScheduleRepository.SOURCE_SELF
+            val isPartner = source == ScheduleRepository.SOURCE_PARTNER && partnerCached != null
+            val activeSchedule = if (isPartner) partnerCached!!.schedule else selfCached.schedule
             DriftWidget4x4Content(
-                schedule = cached.schedule,
+                schedule = activeSchedule,
                 notes = notes,
                 now = now,
                 dayOffset = dayOffset,
+                isPartner = isPartner,
                 liquidGlassEnabled = liquidGlassEnabled
             )
         }
@@ -146,6 +152,7 @@ private fun DriftWidget4x4Content(
     notes: CourseNotesSnapshot,
     now: LocalDateTime,
     dayOffset: Int,
+    isPartner: Boolean,
     liquidGlassEnabled: Boolean
 ) {
     val context = LocalContext.current
@@ -236,6 +243,7 @@ private fun DriftWidget4x4Content(
 
                 Spacer(modifier = GlanceModifier.width(5.dp))
 
+                val partnerTag = if (isPartner) "TA · " else ""
                 val prefix = when (dayOffset) {
                     0 -> ""
                     -1 -> "昨天 · "
@@ -244,7 +252,7 @@ private fun DriftWidget4x4Content(
                 }
                 val weekSuffix = if (weekNum > 0) " · 第${weekNum}周" else ""
                 Text(
-                    text = "${prefix}${displayDate.monthValue}月${displayDate.dayOfMonth}日 周${weekdayChinese(displayDate.dayOfWeek)}$weekSuffix",
+                    text = "${partnerTag}${prefix}${displayDate.monthValue}月${displayDate.dayOfMonth}日 周${weekdayChinese(displayDate.dayOfWeek)}$weekSuffix",
                     style = TextStyle(
                         color = if (dayOffset != 0) IosWidgetColors.accent else IosWidgetColors.primary,
                         fontSize = 11.sp,

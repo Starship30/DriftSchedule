@@ -36,9 +36,61 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_REMOTE_JSON_URL, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_REMOTE_JSON_URL, value.trim()).apply()
 
+    var shareApiBaseUrl: String
+        get() = prefs.getString(KEY_SHARE_API_BASE_URL, SHARE_API_BASE_URL).orEmpty()
+        set(value) = prefs.edit().putString(KEY_SHARE_API_BASE_URL, value.trim()).apply()
+
+    var autoShareMyScheduleEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_SHARE_MY_SCHEDULE, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_SHARE_MY_SCHEDULE, value).apply()
+
+    var partnerSyncId: String
+        get() = prefs.getString(KEY_PARTNER_SYNC_ID, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_PARTNER_SYNC_ID, value.trim().uppercase()).apply()
+
+    var partnerUpdatedAt: Long
+        get() = prefs.getLong(KEY_PARTNER_UPDATED_AT, 0L)
+        set(value) = prefs.edit().putLong(KEY_PARTNER_UPDATED_AT, value).apply()
+
+    var partnerShareStopped: Boolean
+        get() = prefs.getBoolean(KEY_PARTNER_SHARE_STOPPED, false)
+        set(value) = prefs.edit().putBoolean(KEY_PARTNER_SHARE_STOPPED, value).apply()
+
+    fun clearPartnerSubscription() {
+        prefs.edit()
+            .remove(KEY_PARTNER_SYNC_ID)
+            .remove(KEY_PARTNER_UPDATED_AT)
+            .putBoolean(KEY_PARTNER_SHARE_STOPPED, false)
+            .apply()
+    }
+
     var widgetBgDimAlpha: Float
         get() = prefs.getFloat(KEY_WIDGET_BG_DIM_ALPHA, 0.28f).coerceIn(0f, 0.78f)
         set(value) = prefs.edit().putFloat(KEY_WIDGET_BG_DIM_ALPHA, value.coerceIn(0f, 0.78f)).apply()
+
+    var autoMuteEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_MUTE_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_MUTE_ENABLED, value).apply()
+
+    var ongoingStatusNotificationEnabled: Boolean
+        get() = prefs.getBoolean(KEY_ONGOING_STATUS_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_ONGOING_STATUS_ENABLED, value).apply()
+
+    var courseColorThemeKey: String
+        get() = prefs.getString(KEY_COURSE_COLOR_THEME, "apple").orEmpty().ifBlank { "apple" }
+        set(value) = prefs.edit().putString(KEY_COURSE_COLOR_THEME, value).apply()
+
+    var isMutedByApp: Boolean
+        get() = prefs.getBoolean(KEY_IS_MUTED_BY_APP, false)
+        set(value) = prefs.edit().putBoolean(KEY_IS_MUTED_BY_APP, value).apply()
+
+    var prevInterruptionFilter: Int
+        get() = prefs.getInt(KEY_PREV_INTERRUPTION_FILTER, -1)
+        set(value) = prefs.edit().putInt(KEY_PREV_INTERRUPTION_FILTER, value).apply()
+
+    var prevRingerMode: Int
+        get() = prefs.getInt(KEY_PREV_RINGER_MODE, -1)
+        set(value) = prefs.edit().putInt(KEY_PREV_RINGER_MODE, value).apply()
 
     fun clearSyncOverride() {
         prefs.edit()
@@ -53,6 +105,17 @@ class AppPreferences(context: Context) {
         private const val KEY_MANUAL_START_OVERRIDE = "manual_semester_start_override"
         private const val KEY_LAST_AUTO_SYNC_MILLIS = "last_auto_sync_millis"
         private const val KEY_REMOTE_JSON_URL = "remote_json_url"
+        private const val KEY_SHARE_API_BASE_URL = "share_api_base_url"
+        private const val KEY_AUTO_SHARE_MY_SCHEDULE = "auto_share_my_schedule"
+        private const val KEY_PARTNER_SYNC_ID = "partner_sync_id"
+        private const val KEY_PARTNER_UPDATED_AT = "partner_updated_at"
+        private const val KEY_PARTNER_SHARE_STOPPED = "partner_share_stopped"
         private const val KEY_WIDGET_BG_DIM_ALPHA = "widget_bg_dim_alpha"
+        private const val KEY_AUTO_MUTE_ENABLED = "auto_mute_enabled"
+        private const val KEY_ONGOING_STATUS_ENABLED = "ongoing_status_enabled"
+        private const val KEY_COURSE_COLOR_THEME = "course_color_theme"
+        private const val KEY_IS_MUTED_BY_APP = "is_muted_by_app"
+        private const val KEY_PREV_INTERRUPTION_FILTER = "prev_interruption_filter"
+        private const val KEY_PREV_RINGER_MODE = "prev_ringer_mode"
     }
 }
