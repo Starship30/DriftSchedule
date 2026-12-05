@@ -23,6 +23,7 @@ import com.drift.schedule.data.CourseEvent
 import com.drift.schedule.data.ScheduleRepository
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
 class ClassAutomationReceiver : BroadcastReceiver() {
@@ -224,11 +225,12 @@ object ClassAutomationManager {
         val maxProgress: Int
         val targetMillis: Long
 
+        val hmFormatter = DateTimeFormatter.ofPattern("HH:mm")
         if (isOngoing) {
             val elapsed = ChronoUnit.MINUTES.between(event.start, now).toInt().coerceIn(0, totalMinutes)
             val remaining = maxOf(1L, ChronoUnit.MINUTES.between(now, event.end) + 1L)
-            title = "${event.title} · $roomLabel"
-            contentText = "上课中 · 距下课 $remaining 分钟（${event.timeRangeLabel()}）"
+            title = event.title
+            contentText = "$roomLabel · ${event.end.format(hmFormatter)} 下课（剩 $remaining 分钟）"
             shortCritical = "剩${remaining}分"
             progress = elapsed
             maxProgress = totalMinutes
@@ -236,7 +238,7 @@ object ClassAutomationManager {
         } else {
             val minsToStart = maxOf(1L, ChronoUnit.MINUTES.between(now, event.start) + 1L)
             title = "即将上课 · ${event.title}"
-            contentText = "$roomLabel · 距上课 $minsToStart 分钟（${event.timeRangeLabel()}）"
+            contentText = "$roomLabel · ${event.start.format(hmFormatter)} 上课（$minsToStart 分钟后）"
             shortCritical = "${minsToStart}分后"
             progress = (15 - minsToStart.toInt()).coerceIn(0, 15)
             maxProgress = 15
@@ -262,11 +264,13 @@ object ClassAutomationManager {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setSilent(true)
-                .setCategory(NotificationCompat.CATEGORY_EVENT)
+                .setCategory(NotificationCompat.CATEGORY_PROGRESS)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setProgress(maxProgress, progress, false)
-                .setWhen(targetMillis)
                 .setShowWhen(true)
+                .setWhen(targetMillis)
+                .setUsesChronometer(true)
+                .setChronometerCountDown(true)
                 .setContentIntent(contentPendingIntent)
                 .build()
         }

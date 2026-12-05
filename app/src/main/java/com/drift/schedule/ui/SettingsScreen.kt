@@ -447,7 +447,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "上课前 15 分钟至下课自动推送；Android 16+ 接入原生实况窗，低版本平滑显示常驻进度通知。",
+                        text = "Android 16+ 支持标准原生实况窗；Android 15 及以下受系统限制将回退为原生状态栏倒计时通知。",
                         fontSize = 12.sp,
                         color = palette.textSecondary
                     )
