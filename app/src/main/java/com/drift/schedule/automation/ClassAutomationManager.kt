@@ -12,13 +12,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Build
+import android.os.Bundle
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.drift.schedule.MainActivity
 import com.drift.schedule.R
 import com.drift.schedule.data.AppPreferences
 import com.drift.schedule.data.CourseEvent
-import com.drift.schedule.data.CourseNoteRepository
 import com.drift.schedule.data.ScheduleRepository
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -32,23 +33,23 @@ class ClassAutomationReceiver : BroadcastReceiver() {
 
 /**
  * Coordinates two AlarmManager-driven class automations strictly from local offline schedule:
- * 1. Auto-Mute (DND): saves pre-class interruption filter / ringer mode at class start, switches
- *    to priority DND / silent, and restores original state automatically at class end.
- * 2. Ongoing Class Progress Notification: from 15 minutes before class start until class end,
- *    shows a low-disturbance ongoing lockscreen/status-bar progress notification, updating every
- *    minute and auto-canceling at class end.
+ * 1. Auto-Mute (Vibrate / Stream Volume 0 — NEVER triggers Do Not Disturb):
+ *    saves pre-class ringer mode & STREAM_RING / STREAM_NOTIFICATION volumes at class start,
+ *    switches to RINGER_MODE_VIBRATE (keeping all messages/notifications deliverable), and
+ *    restores original mode & volumes automatically at class end.
+ * 2. Live Updates / Ongoing Class Progress Notification:
+ *    - Android 16 (API 36+): uses official Live Updates API (`Notification.ProgressStyle`,
+ *      `setShortCriticalText`, `android.requestPromotedOngoing`) so supported systems render
+ *      the class progress directly in the native status-bar Live Update pill / Dynamic Island.
+ *    - API < 36: smoothly falls back to a high-visibility ongoing progress notification.
  */
 object ClassAutomationManager {
 
-    private const val CHANNEL_ID = "drift_class_live_status"
+    private const val CHANNEL_ID = "drift_class_live_updates_v2"
     private const val NOTIFICATION_ID = 20261
     private const val REQ_AUTOMATION_ALARM = 40101
     private const val ACTION_AUTOMATION_TICK = "com.drift.schedule.action.CLASS_AUTOMATION_TICK"
-
-    fun hasDndAccess(context: Context): Boolean {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        return nm.isNotificationPolicyAccessGranted
-    }
+    private const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
 
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -66,8 +67,6 @@ object ClassAutomationManager {
         val prefs = AppPreferences(appContext)
         val autoMute = prefs.autoMuteEnabled
         val ongoingStatus = prefs.ongoingStatusNotificationEnabled
-        val dynamicIsland = prefs.dynamicIslandOverlayEnabled
-        val needsLiveWindow = ongoingStatus || dynamicIsland
 
         if (!autoMute && prefs.isMutedByApp) {
             restoreOriginalAudioState(appContext, prefs)
@@ -75,10 +74,7 @@ object ClassAutomationManager {
         if (!ongoingStatus) {
             cancelOngoingNotification(appContext)
         }
-        if (!dynamicIsland) {
-            DynamicIslandOverlayManager.dismiss(appContext)
-        }
-        if (!autoMute && !needsLiveWindow) {
+        if (!autoMute && !ongoingStatus) {
             cancelNextAlarm(appContext)
             return
         }
@@ -86,7 +82,6 @@ object ClassAutomationManager {
         val schedule = runCatching { ScheduleRepository(appContext).loadSchedule().schedule }.getOrNull()
         if (schedule == null) {
             cancelOngoingNotification(appContext)
-            DynamicIslandOverlayManager.dismiss(appContext)
             cancelNextAlarm(appContext)
             return
         }
@@ -102,7 +97,7 @@ object ClassAutomationManager {
             !now.isBefore(preStart) && now.isBefore(it.start)
         }
 
-        // 1. Handle Auto-Mute (DND)
+        // 1. Handle Auto-Mute (pure Vibrate / Volume=0, never touches DND)
         if (autoMute) {
             if (activeClass != null) {
                 applyClassMute(appContext, prefs)
@@ -111,36 +106,17 @@ object ClassAutomationManager {
             }
         }
 
-        // 2. Handle Ongoing Class Progress Notification
+        // 2. Handle Live Updates / Ongoing Class Progress Notification
         if (ongoingStatus) {
             when {
-                activeClass != null -> postOngoingNotification(appContext, activeClass, now, isOngoing = true)
-                preClass != null -> postOngoingNotification(appContext, preClass, now, isOngoing = false)
+                activeClass != null -> postLiveStatusNotification(appContext, activeClass, now, isOngoing = true)
+                preClass != null -> postLiveStatusNotification(appContext, preClass, now, isOngoing = false)
                 else -> cancelOngoingNotification(appContext)
             }
         }
 
-        // 3. Handle Dynamic Island Top Floating Capsule Overlay
-        if (dynamicIsland) {
-            val targetEvent = activeClass ?: preClass
-            if (targetEvent != null) {
-                val noteText = runCatching {
-                    CourseNoteRepository(appContext).loadAll().resolveFor(targetEvent)?.text
-                }.getOrNull()
-                DynamicIslandOverlayManager.showOrUpdate(
-                    context = appContext,
-                    event = targetEvent,
-                    now = now,
-                    isOngoing = activeClass != null,
-                    noteText = noteText
-                )
-            } else {
-                DynamicIslandOverlayManager.dismiss(appContext)
-            }
-        }
-
-        // 4. Schedule next precise AlarmManager wake-up
-        val nextWake = computeNextWakeTime(now, events, autoMute, needsLiveWindow, activeClass, preClass)
+        // 3. Schedule next precise AlarmManager wake-up
+        val nextWake = computeNextWakeTime(now, events, autoMute, ongoingStatus, activeClass, preClass)
         if (nextWake != null) {
             scheduleExactOrIdleAlarm(appContext, nextWake)
         } else {
@@ -157,52 +133,59 @@ object ClassAutomationManager {
     }
 
     private fun applyClassMute(context: Context, prefs: AppPreferences) {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (!nm.isNotificationPolicyAccessGranted) return
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-
         if (!prefs.isMutedByApp) {
-            prefs.prevInterruptionFilter = nm.currentInterruptionFilter
             prefs.prevRingerMode = audio.ringerMode
+            prefs.prevRingVolume = runCatching { audio.getStreamVolume(AudioManager.STREAM_RING) }.getOrDefault(-1)
+            prefs.prevNotificationVolume =
+                runCatching { audio.getStreamVolume(AudioManager.STREAM_NOTIFICATION) }.getOrDefault(-1)
             prefs.isMutedByApp = true
         }
-        runCatching {
-            nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
-        }
-        runCatching {
-            audio.ringerMode = AudioManager.RINGER_MODE_SILENT
+        // Switch strictly to VIBRATE (never RINGER_MODE_SILENT or setInterruptionFilter / DND)
+        val switchedVibrate = runCatching {
+            audio.ringerMode = AudioManager.RINGER_MODE_VIBRATE
+            true
+        }.getOrDefault(false)
+
+        if (!switchedVibrate) {
+            runCatching { audio.setStreamVolume(AudioManager.STREAM_RING, 0, 0) }
+            runCatching { audio.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0) }
         }
     }
 
     private fun restoreOriginalAudioState(context: Context, prefs: AppPreferences) {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (nm.isNotificationPolicyAccessGranted) {
-            val prevFilter = prefs.prevInterruptionFilter
-            if (prevFilter > 0) {
-                runCatching { nm.setInterruptionFilter(prevFilter) }
-            } else {
-                runCatching { nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL) }
+        val prevRinger = prefs.prevRingerMode
+        if (prevRinger == AudioManager.RINGER_MODE_NORMAL || prevRinger == AudioManager.RINGER_MODE_VIBRATE) {
+            runCatching { audio.ringerMode = prevRinger }
+        }
+        if (prevRinger == AudioManager.RINGER_MODE_NORMAL) {
+            val prevRing = prefs.prevRingVolume
+            if (prevRing >= 0) {
+                runCatching { audio.setStreamVolume(AudioManager.STREAM_RING, prevRing, 0) }
             }
-            val prevRinger = prefs.prevRingerMode
-            if (prevRinger in AudioManager.RINGER_MODE_SILENT..AudioManager.RINGER_MODE_NORMAL) {
-                runCatching { audio.ringerMode = prevRinger }
+            val prevNotif = prefs.prevNotificationVolume
+            if (prevNotif >= 0) {
+                runCatching { audio.setStreamVolume(AudioManager.STREAM_NOTIFICATION, prevNotif, 0) }
             }
         }
         prefs.isMutedByApp = false
-        prefs.prevInterruptionFilter = -1
         prefs.prevRingerMode = -1
+        prefs.prevRingVolume = -1
+        prefs.prevNotificationVolume = -1
     }
 
     private fun ensureChannel(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            // IMPORTANCE_DEFAULT with null sound & vibration disabled is silent while remaining
+            // eligible for Android 16+ Live Updates promotion.
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "课中实时状态条",
-                NotificationManager.IMPORTANCE_LOW
+                "课中实况通知",
+                NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "上课前 15 分钟至下课期间展示课程进度与剩余时间"
+                description = "上课前 15 分钟至下课期间展示课程实况与剩余时间"
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 setShowBadge(false)
                 enableVibration(false)
@@ -212,7 +195,7 @@ object ClassAutomationManager {
         }
     }
 
-    private fun postOngoingNotification(
+    private fun postLiveStatusNotification(
         context: Context,
         event: CourseEvent,
         now: LocalDateTime,
@@ -236,38 +219,97 @@ object ClassAutomationManager {
 
         val title: String
         val contentText: String
+        val shortCritical: String
         val progress: Int
         val maxProgress: Int
+        val targetMillis: Long
 
         if (isOngoing) {
             val elapsed = ChronoUnit.MINUTES.between(event.start, now).toInt().coerceIn(0, totalMinutes)
             val remaining = maxOf(1L, ChronoUnit.MINUTES.between(now, event.end) + 1L)
             title = "${event.title} · $roomLabel"
             contentText = "上课中 · 距下课 $remaining 分钟（${event.timeRangeLabel()}）"
+            shortCritical = "剩${remaining}分"
             progress = elapsed
             maxProgress = totalMinutes
+            targetMillis = event.end.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         } else {
             val minsToStart = maxOf(1L, ChronoUnit.MINUTES.between(now, event.start) + 1L)
             title = "即将上课 · ${event.title}"
             contentText = "$roomLabel · 距上课 $minsToStart 分钟（${event.timeRangeLabel()}）"
+            shortCritical = "${minsToStart}分后"
             progress = (15 - minsToStart.toInt()).coerceIn(0, 15)
             maxProgress = 15
+            targetMillis = event.start.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_schedule)
-            .setContentTitle(title)
-            .setContentText(contentText)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setSilent(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setProgress(maxProgress, progress, false)
-            .setContentIntent(contentPendingIntent)
-            .build()
+        val notification = if (Build.VERSION.SDK_INT >= 36) {
+            buildApi36LiveUpdateNotification(
+                context = context,
+                title = title,
+                contentText = contentText,
+                shortCriticalText = shortCritical,
+                progress = progress,
+                maxProgress = maxProgress,
+                targetMillis = targetMillis,
+                contentPendingIntent = contentPendingIntent
+            )
+        } else {
+            NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_schedule)
+                .setContentTitle(title)
+                .setContentText(contentText)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setCategory(NotificationCompat.CATEGORY_EVENT)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setProgress(maxProgress, progress, false)
+                .setWhen(targetMillis)
+                .setShowWhen(true)
+                .setContentIntent(contentPendingIntent)
+                .build()
+        }
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(NOTIFICATION_ID, notification)
+    }
+
+    @RequiresApi(36)
+    private fun buildApi36LiveUpdateNotification(
+        context: Context,
+        title: String,
+        contentText: String,
+        shortCriticalText: String,
+        progress: Int,
+        maxProgress: Int,
+        targetMillis: Long,
+        contentPendingIntent: PendingIntent
+    ): Notification {
+        val progressStyle = Notification.ProgressStyle()
+            .setStyledByProgress(true)
+            .setProgress(progress.coerceIn(0, maxProgress))
+            .setProgressSegments(listOf(Notification.ProgressStyle.Segment(maxProgress)))
+
+        val extras = Bundle().apply {
+            putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
+        }
+
+        return Notification.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_schedule)
+            .setContentTitle(title)
+            .setContentText(contentText)
+            .setShortCriticalText(shortCriticalText)
+            .setStyle(progressStyle)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_EVENT)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setWhen(targetMillis)
+            .setShowWhen(true)
+            .addExtras(extras)
+            .setContentIntent(contentPendingIntent)
+            .build()
     }
 
     fun cancelOngoingNotification(context: Context) {

@@ -703,12 +703,15 @@ class SchoolSyncClient(
                     }
                 )
                 .header("Accept-Language", "zh-CN")
-                .header("User-Agent", USER_AGENT)
+                .header("User-Agent", if (isCasHost) CAS_USER_AGENT else USER_AGENT)
 
             when {
                 isCasHost -> {
                     builder.header("Referer", WECHAT_REFERER)
                     builder.header("xweb_xhr", "1")
+                    builder.header("Sec-Fetch-Site", "cross-site")
+                    builder.header("Sec-Fetch-Mode", "cors")
+                    builder.header("Sec-Fetch-Dest", "empty")
                     if (httpMethod == "GET") {
                         builder.header("Content-Type", "application/x-www-form-urlencoded")
                     }
@@ -817,15 +820,29 @@ class SchoolSyncClient(
         if (trimmed.isBlank()) return fallback
         val json = runCatching { JSONObject(trimmed) }.getOrNull()
         if (json != null) {
-            val dataMsg = json.optJSONObject("data")?.optString("message", "").orEmpty().trim()
-            if (dataMsg.isNotBlank()) return dataMsg
-            for (key in listOf("message", "err_msg", "error_description", "msg", "error")) {
-                val value = json.optString(key, "").trim()
-                if (value.isNotBlank() && value != "null") return value
+            val codePart = when {
+                json.has("code") && !json.isNull("code") -> "code=${json.opt("code")}"
+                json.has("err_code") && !json.isNull("err_code") -> "err_code=${json.opt("err_code")}"
+                else -> ""
             }
+            val dataObj = json.optJSONObject("data")
+            val msgCandidates = listOfNotNull(
+                dataObj?.optString("message", "")?.trim(),
+                dataObj?.optString("msg", "")?.trim(),
+                json.optString("message", "").trim(),
+                json.optString("msg", "").trim(),
+                json.optString("err_msg", "").trim(),
+                json.optString("error_description", "").trim(),
+                json.optString("error", "").trim()
+            ).firstOrNull { it.isNotBlank() && it != "null" }.orEmpty()
+
+            if (msgCandidates.isNotBlank()) {
+                return if (codePart.isNotBlank()) "$codePart, $msgCandidates" else msgCandidates
+            }
+            return trimmed.take(160)
         }
         val plain = trimmed.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
-        return plain.take(120).ifBlank { fallback }
+        return plain.take(160).ifBlank { fallback }
     }
 
     private fun normalize(
@@ -1046,11 +1063,13 @@ class SchoolSyncClient(
         private const val WEBVPN_QUERY_FLAG = "vpn-12-o2-jwmobile.hstc.edu.cn"
         private const val PUBLIC_BOOTSTRAP_SECRET = "supwisdom_eams_app_secret"
         private const val WECHAT_REFERER = "https://servicewechat.com/wx8512297e9286e958/25/page-frame.html"
-        private const val USER_AGENT =
+        private const val CAS_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/144.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI " +
                 "MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) " +
-                "UnifiedPCWindowsWechat(0xf2542035) XWEB/26134 miniProgram/wx8512297e9286e958"
+                "UnifiedPCWindowsWechat(0xf2542035) XWEB/26134"
+        private const val USER_AGENT =
+            "$CAS_USER_AGENT miniProgram/wx8512297e9286e958"
 
         private val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded".toMediaType()
         private val BOOTSTRAP_REGEX = Regex("""BaseContants\.defaultSecret\s*=\s*['"]([^'"\r\n]+)['"]""")

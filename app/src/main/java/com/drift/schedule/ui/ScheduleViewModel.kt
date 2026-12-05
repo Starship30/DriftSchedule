@@ -6,7 +6,6 @@ import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.drift.schedule.automation.ClassAutomationManager
-import com.drift.schedule.automation.DynamicIslandOverlayManager
 import com.drift.schedule.data.AccountCredentials
 import com.drift.schedule.data.AppPreferences
 import com.drift.schedule.data.CachedSchedule
@@ -54,7 +53,6 @@ data class ScheduleUiState(
     val liquidGlassEnabled: Boolean = true,
     val autoMuteEnabled: Boolean = false,
     val ongoingStatusNotificationEnabled: Boolean = false,
-    val dynamicIslandOverlayEnabled: Boolean = false,
     val courseColorTheme: CourseColorTheme = CourseColorTheme.CLASSIC,
     val isWeekGridView: Boolean = false,
     val hasPartnerSchedule: Boolean = false,
@@ -98,7 +96,6 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             liquidGlassEnabled = appPreferences.liquidGlassEnabled,
             autoMuteEnabled = appPreferences.autoMuteEnabled,
             ongoingStatusNotificationEnabled = appPreferences.ongoingStatusNotificationEnabled,
-            dynamicIslandOverlayEnabled = appPreferences.dynamicIslandOverlayEnabled,
             courseColorTheme = CourseColorTheme.fromKey(appPreferences.courseColorThemeKey),
             hasPartnerSchedule = repository.hasPartnerSchedule(),
             hasCustomWidgetBg = WidgetBackgroundStore.hasCustomBackground(application),
@@ -156,15 +153,6 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(ongoingStatusNotificationEnabled = enabled) }
         if (!enabled) {
             ClassAutomationManager.cancelOngoingNotification(getApplication())
-        }
-        ClassAutomationManager.evaluateAndSchedule(getApplication())
-    }
-
-    fun setDynamicIslandOverlayEnabled(enabled: Boolean) {
-        appPreferences.dynamicIslandOverlayEnabled = enabled
-        _uiState.update { it.copy(dynamicIslandOverlayEnabled = enabled) }
-        if (!enabled) {
-            DynamicIslandOverlayManager.dismiss(getApplication())
         }
         ClassAutomationManager.evaluateAndSchedule(getApplication())
     }

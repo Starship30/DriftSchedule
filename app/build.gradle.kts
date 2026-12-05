@@ -9,7 +9,7 @@ val fixedKeystoreFile = rootProject.file("signing/drift-debug.keystore")
 
 android {
     namespace = "com.drift.schedule"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.drift.schedule"

@@ -76,10 +76,6 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_ONGOING_STATUS_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_ONGOING_STATUS_ENABLED, value).apply()
 
-    var dynamicIslandOverlayEnabled: Boolean
-        get() = prefs.getBoolean(KEY_DYNAMIC_ISLAND_OVERLAY, false)
-        set(value) = prefs.edit().putBoolean(KEY_DYNAMIC_ISLAND_OVERLAY, value).apply()
-
     var courseColorThemeKey: String
         get() = prefs.getString(KEY_COURSE_COLOR_THEME, "classic").orEmpty().ifBlank { "classic" }
         set(value) = prefs.edit().putString(KEY_COURSE_COLOR_THEME, value).apply()
@@ -88,13 +84,17 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_IS_MUTED_BY_APP, false)
         set(value) = prefs.edit().putBoolean(KEY_IS_MUTED_BY_APP, value).apply()
 
-    var prevInterruptionFilter: Int
-        get() = prefs.getInt(KEY_PREV_INTERRUPTION_FILTER, -1)
-        set(value) = prefs.edit().putInt(KEY_PREV_INTERRUPTION_FILTER, value).apply()
-
     var prevRingerMode: Int
         get() = prefs.getInt(KEY_PREV_RINGER_MODE, -1)
         set(value) = prefs.edit().putInt(KEY_PREV_RINGER_MODE, value).apply()
+
+    var prevRingVolume: Int
+        get() = prefs.getInt(KEY_PREV_RING_VOLUME, -1)
+        set(value) = prefs.edit().putInt(KEY_PREV_RING_VOLUME, value).apply()
+
+    var prevNotificationVolume: Int
+        get() = prefs.getInt(KEY_PREV_NOTIF_VOLUME, -1)
+        set(value) = prefs.edit().putInt(KEY_PREV_NOTIF_VOLUME, value).apply()
 
     fun clearSyncOverride() {
         prefs.edit()
@@ -117,10 +117,10 @@ class AppPreferences(context: Context) {
         private const val KEY_WIDGET_BG_DIM_ALPHA = "widget_bg_dim_alpha"
         private const val KEY_AUTO_MUTE_ENABLED = "auto_mute_enabled"
         private const val KEY_ONGOING_STATUS_ENABLED = "ongoing_status_enabled"
-        private const val KEY_DYNAMIC_ISLAND_OVERLAY = "dynamic_island_overlay"
         private const val KEY_COURSE_COLOR_THEME = "course_color_theme"
         private const val KEY_IS_MUTED_BY_APP = "is_muted_by_app"
-        private const val KEY_PREV_INTERRUPTION_FILTER = "prev_interruption_filter"
         private const val KEY_PREV_RINGER_MODE = "prev_ringer_mode"
+        private const val KEY_PREV_RING_VOLUME = "prev_ring_volume"
+        private const val KEY_PREV_NOTIF_VOLUME = "prev_notif_volume"
     }
 }

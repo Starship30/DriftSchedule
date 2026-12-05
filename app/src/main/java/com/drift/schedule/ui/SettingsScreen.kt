@@ -76,7 +76,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.drift.schedule.BuildConfig
 import com.drift.schedule.automation.ClassAutomationManager
-import com.drift.schedule.automation.DynamicIslandOverlayManager
 import com.drift.schedule.data.ScheduleRepository
 import com.drift.schedule.ui.theme.CourseColorTheme
 import com.drift.schedule.ui.theme.IosPillTextField
@@ -417,7 +416,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "上课时自动切为静音/勿扰，下课后自动恢复原始响铃状态。",
+                        text = "上课时自动切为震动静音（不触发勿扰，消息正常接收），下课自动恢复原音量。",
                         fontSize = 12.sp,
                         color = palette.textSecondary
                     )
@@ -426,19 +425,7 @@ fun SettingsScreen(
                 IosSwitch(
                     checked = state.autoMuteEnabled,
                     onCheckedChange = { wantEnable ->
-                        if (wantEnable && !ClassAutomationManager.hasDndAccess(context)) {
-                            Toast.makeText(
-                                context,
-                                "请先授予 DriftSchedule「勿扰权限」，授权后返回开启。",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            runCatching { context.startActivity(intent) }
-                        } else {
-                            viewModel.setAutoMuteEnabled(wantEnable)
-                        }
+                        viewModel.setAutoMuteEnabled(wantEnable)
                     }
                 )
             }
@@ -453,14 +440,14 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "状态栏常驻进度通知",
+                        text = "课中实况通知（Live Updates）",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.textPrimary
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "上课前 15 分钟至下课期间在通知栏与锁屏常驻显示课程进度条。",
+                        text = "上课前 15 分钟至下课自动推送；Android 16+ 接入原生实况窗，低版本平滑显示常驻进度通知。",
                         fontSize = 12.sp,
                         color = palette.textSecondary
                     )
@@ -475,48 +462,6 @@ fun SettingsScreen(
                             notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
                             viewModel.setOngoingStatusNotificationEnabled(wantEnable)
-                        }
-                    }
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "顶部胶囊浮窗（仿灵动岛）",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "上课前 15 分钟至下课在顶部状态栏显示极简黑色胶囊，点击可展开教室与备注。",
-                        fontSize = 12.sp,
-                        color = palette.textSecondary
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                IosSwitch(
-                    checked = state.dynamicIslandOverlayEnabled,
-                    onCheckedChange = { wantEnable ->
-                        if (wantEnable && !DynamicIslandOverlayManager.canDrawOverlays(context)) {
-                            Toast.makeText(context, "请先开启“显示在其他应用上层”悬浮窗权限", Toast.LENGTH_LONG).show()
-                            val intent = Intent(
-                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:${context.packageName}")
-                            ).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            runCatching { context.startActivity(intent) }
-                        } else {
-                            viewModel.setDynamicIslandOverlayEnabled(wantEnable)
                         }
                     }
                 )

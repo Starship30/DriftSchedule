@@ -163,11 +163,14 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
         if (msg != null) {
             activeToastMessage = msg
             viewModel.consumeMessage()
-            val durationMs = if (msg.contains("失败") || msg.contains("错误") || msg.contains("HTTP")) 4500L else 3000L
-            delay(durationMs)
-            if (activeToastMessage == msg) {
-                activeToastMessage = null
-            }
+        }
+    }
+
+    LaunchedEffect(activeToastMessage) {
+        val current = activeToastMessage ?: return@LaunchedEffect
+        delay(3000L)
+        if (activeToastMessage == current) {
+            activeToastMessage = null
         }
     }
 
