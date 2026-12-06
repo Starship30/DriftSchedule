@@ -4,24 +4,42 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- Soft ambient shadow beneath card (strictly inside 66dp safe zone: 30..78) -->
     <path
-        android:fillColor="#40FFFFFF"
-        android:pathData="M30,28h48a10,10 0 0,1 10,10v36a10,10 0 0,1 -10,10h-48a10,10 0 0,1 -10,-10v-36a10,10 0 0,1 10,-10z"
-        android:strokeWidth="2.2"
-        android:strokeColor="#CCFFFFFF" />
+        android:fillColor="#40000000"
+        android:pathData="M41,33 L67,33 Q78,33 78,44 L78,68 Q78,79 67,79 L41,79 Q30,79 30,68 L30,44 Q30,33 41,33 Z" />
+
+    <!-- Crisp pure-white Apple rounded card (x: 31..77, y: 31..77, r=11) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M42,31 L66,31 Q77,31 77,42 L77,66 Q77,77 66,77 L42,77 Q31,77 31,66 L31,42 Q31,31 42,31 Z" />
+
+    <!-- Apple System Blue top header band of the card (y: 31..43) -->
+    <path
+        android:fillColor="#FF0A84FF"
+        android:pathData="M42,31 L66,31 Q77,31 77,42 L77,43.5 L31,43.5 L31,42 Q31,31 42,31 Z" />
+
+    <!-- Subtle white calendar binding dots on top band -->
     <path
         android:fillColor="#E6FFFFFF"
-        android:pathData="M34,42h40v4h-40z" />
+        android:pathData="M43,35.6 A1.8,1.8 0 1,1 43,39.2 A1.8,1.8 0 1,1 43,35.6 Z" />
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M34,53h28a3,3 0 0,1 0,6h-28a3,3 0 0,1 0,-6z" />
+        android:fillColor="#E6FFFFFF"
+        android:pathData="M65,35.6 A1.8,1.8 0 1,1 65,39.2 A1.8,1.8 0 1,1 65,35.6 Z" />
+
+    <!-- Flowing schedule pill 1 (iOS Blue) -->
     <path
-        android:fillColor="#CCFFFFFF"
-        android:pathData="M34,64h20a3,3 0 0,1 0,6h-20a3,3 0 0,1 0,-6z" />
+        android:fillColor="#FF007AFF"
+        android:pathData="M39.5,49 L60.5,49 A2.5,2.5 0 0,1 60.5,54 L39.5,54 A2.5,2.5 0 0,1 39.5,49 Z" />
+
+    <!-- Flowing schedule pill 2 (iOS Indigo, gently offset right to evoke "Drift") -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M38,24a2.5,2.5 0 0,1 5,0v10a2.5,2.5 0 0,1 -5,0z" />
+        android:fillColor="#FF5856D6"
+        android:pathData="M44.5,58 L68.5,58 A2.5,2.5 0 0,1 68.5,63 L44.5,63 A2.5,2.5 0 0,1 44.5,58 Z" />
+
+    <!-- Flowing schedule pill 3 (Neutral Silver) -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M65,24a2.5,2.5 0 0,1 5,0v10a2.5,2.5 0 0,1 -5,0z" />
+        android:fillColor="#FFC7C7CC"
+        android:pathData="M39.5,67 L55.5,67 A2.2,2.2 0 0,1 55.5,71.4 L39.5,71.4 A2.2,2.2 0 0,1 39.5,67 Z" />
 </vector>
