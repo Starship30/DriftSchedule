@@ -422,7 +422,7 @@ private fun SettingsRootPage(
             .padding(
                 start = 16.dp,
                 end = 16.dp,
-                top = 12.dp,
+                top = 22.dp,
                 bottom = bottomContentPadding + 20.dp
             ),
         verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -431,10 +431,10 @@ private fun SettingsRootPage(
         Text(
             text = "设置",
             color = palette.textPrimary,
-            fontSize = 32.sp,
+            fontSize = 30.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = (-0.6).sp,
-            modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+            modifier = Modifier.padding(start = 4.dp)
         )
 
         // Group 1: Apple Account-style Profile Card
@@ -1804,17 +1804,28 @@ private fun buildDeviceDiagnostics(): String {
 
 private fun openEmailFeedback(context: Context, description: String, diagnostics: String): Boolean {
     val subject = "Drift v${BuildConfig.VERSION_NAME} 问题反馈"
+    val recentLogs = SyncDiagnosticLog.exportText()
+        .lineSequence()
+        .toList()
+        .takeLast(25)
+        .joinToString("\n")
     val bodyText = buildString {
         appendLine("【问题描述】")
         appendLine(description.ifBlank { "（请在此补充问题描述）" })
         appendLine()
         appendLine("【设备与版本信息】")
-        append(diagnostics)
+        appendLine(diagnostics)
+        appendLine()
+        appendLine("【最近同步诊断日志】")
+        append(recentLogs)
     }
     val mailtoUri = Uri.parse(
         "mailto:$FEEDBACK_EMAIL?subject=${Uri.encode(subject)}&body=${Uri.encode(bodyText)}"
     )
     val intent = Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
+        putExtra(Intent.EXTRA_EMAIL, arrayOf(FEEDBACK_EMAIL))
+        putExtra(Intent.EXTRA_SUBJECT, subject)
+        putExtra(Intent.EXTRA_TEXT, bodyText)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     return runCatching {

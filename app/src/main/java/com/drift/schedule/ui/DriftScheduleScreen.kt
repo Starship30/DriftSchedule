@@ -723,7 +723,7 @@ private fun ScheduleMainPage(
                     Text(
                         text = "Drift",
                         color = palette.textPrimary,
-                        fontSize = 28.sp,
+                        fontSize = 30.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.6).sp
                     )

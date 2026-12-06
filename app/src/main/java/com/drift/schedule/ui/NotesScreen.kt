@@ -103,13 +103,13 @@ fun NotesScreen(
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
-            top = 18.dp,
+            top = 22.dp,
             bottom = bottomContentPadding + 20.dp
         ),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         item {
-            Column {
+            Column(modifier = Modifier.padding(horizontal = 4.dp)) {
                 Text(
                     text = "备注",
                     color = palette.textPrimary,
@@ -117,7 +117,7 @@ fun NotesScreen(
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.6).sp
                 )
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = "课程备注独立保存于本机，教务同步不会覆盖。",
                     color = palette.textSecondary,

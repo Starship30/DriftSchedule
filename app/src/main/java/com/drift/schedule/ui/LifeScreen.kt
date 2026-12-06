@@ -98,7 +98,7 @@ fun LifeScreen(
                 .padding(
                     start = 16.dp,
                     end = 16.dp,
-                    top = 20.dp,
+                    top = 22.dp,
                     bottom = bottomContentPadding + 14.dp
                 ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -107,7 +107,7 @@ fun LifeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -118,6 +118,7 @@ fun LifeScreen(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.6).sp
                     )
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = utility.roomLabel.ifBlank { "宿舍水电与校园网" },
                         color = palette.textSecondary,
