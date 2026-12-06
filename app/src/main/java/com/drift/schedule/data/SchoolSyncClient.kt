@@ -32,6 +32,11 @@ sealed class SyncResult {
     data class Failure(val code: String, val message: String) : SyncResult()
 }
 
+data class AcademicSyncOutput(
+    val exams: ExamSnapshot,
+    val gradeResult: GradeSaveResult
+)
+
 class SyncException(val code: String, override val message: String) : Exception(message)
 
 class SchoolSyncClient(
@@ -436,6 +441,199 @@ class SchoolSyncClient(
             SyncResult.Failure("offline", "[$currentStage] 网络请求未成功，请检查网络权限与连接。")
         } catch (e: Exception) {
             SyncResult.Failure("data", "[$currentStage] 课表数据校验失败，已保留原本地缓存。")
+        }
+    }
+
+    /**
+     * Synchronizes both Exam Schedule (`get-exam-tasks`) and All-Semester Grades (`get-grades`)
+     * by reusing the exact same direct campus + public WebVPN dual-channel session, MD5 signing,
+     * and Base64 decoding used by `synchronize()`.
+     */
+    suspend fun synchronizeAcademic(
+        examRepository: ExamRepository,
+        gradeRepository: GradeRepository,
+        manual: Boolean = true
+    ): Result<AcademicSyncOutput> = withContext(Dispatchers.IO) {
+        runCatching {
+            val creds = credentialStore.getCredentials()
+            if (!creds.isConfigured) {
+                throw SyncException("auth", "请先在设置中登录校园账号。")
+            }
+            if (!manual && credentialStore.authBlocked) {
+                throw SyncException("auth", "登录凭证已暂停自动重试。")
+            }
+
+            var activeIdToken = ensureValidIdToken().getOrThrow()
+            var useWebVpn = false
+            var bootstrap = loadBootstrapSecret(useWebVpn = false)
+
+            val session: Pair<String, String> = try {
+                exchangeLoginToken(activeIdToken, bootstrap, useWebVpn = false)
+            } catch (directErr: Exception) {
+                if (isFallbackableChannelError(directErr)) {
+                    useWebVpn = true
+                    exchangeViaWebVpnWithRetry(activeIdToken, bootstrap) { refreshed ->
+                        bootstrap = refreshed
+                    }
+                } else if (directErr is SyncException && directErr.code == "auth" && creds.hasPasswordCredentials) {
+                    val (newIdToken, newRefresh) = passwordLogin(creds.username, creds.password)
+                    activeIdToken = newIdToken
+                    credentialStore.idToken = newIdToken
+                    if (newRefresh.isNotBlank()) credentialStore.refreshToken = newRefresh
+                    exchangeLoginToken(activeIdToken, bootstrap, useWebVpn = false)
+                } else {
+                    throw directErr
+                }
+            }
+
+            val (token, secretKey) = session
+            credentialStore.sessionToken = token
+
+            val bizRaw = apiCall(
+                path = "/common/get-biz-types",
+                params = mapOf("identity" to "0", "token" to token),
+                signKey = secretKey,
+                useWebVpn = useWebVpn
+            )
+            val bizArray = JSONArray(bizRaw)
+            val bizId = identifierOf(bizArray.getJSONObject(0).get("id"))
+
+            val semRaw = apiCall(
+                path = "/common/get-semester",
+                params = mapOf("biz_type_id" to bizId, "token" to token),
+                signKey = secretKey,
+                useWebVpn = useWebVpn
+            )
+            val semObj = JSONObject(semRaw)
+            val selectedSemester = selectActiveSemester(semObj, LocalDate.now())
+                ?: throw SyncException("data", "未找到当前学期信息。")
+            val semesterId = selectedSemester.id
+
+            // 1. Fetch Exam Tasks for active semester
+            val examsRaw = apiCall(
+                path = "/student/exam/schedule/lesson/get-exam-tasks",
+                params = mapOf(
+                    "biz_type_id" to bizId,
+                    "semester_id" to semesterId,
+                    "token" to token
+                ),
+                signKey = secretKey,
+                useWebVpn = useWebVpn
+            )
+            val examArr = JSONArray(examsRaw)
+            val syncedExams = buildList {
+                for (i in 0 until examArr.length()) {
+                    val o = examArr.optJSONObject(i) ?: continue
+                    val taskId = o.opt("exam_task_id")?.toString().orEmpty().trim()
+                    val lessonId = o.opt("lesson_id")?.toString().orEmpty().trim()
+                    val date = o.optString("date", "").trim()
+                    val id = if (taskId.isNotEmpty() && taskId != "null") {
+                        "sync_$taskId"
+                    } else {
+                        "sync_${lessonId}_$date"
+                    }
+                    add(
+                        ExamItem(
+                            id = id,
+                            courseCode = o.optString("course_code", "").trim(),
+                            courseName = o.optString("course_name", "").trim().ifBlank { "未命名考试" },
+                            examTypeName = o.optString("exam_type_name", "期末考试").trim().ifBlank { "期末考试" },
+                            date = date,
+                            timeStart = o.optString("time_start", "").trim(),
+                            timeEnd = o.optString("time_end", "").trim(),
+                            placeName = o.optString("place_name", "").trim(),
+                            seatNo = o.optString("seat_no", "").ifBlank { o.optString("seat_number", "") }.trim(),
+                            remark = o.optString("remark", "").trim(),
+                            finished = GradeRepository.parseFlexibleBoolean(o, "finished", false),
+                            source = ExamItem.SOURCE_SYNC
+                        )
+                    )
+                }
+            }
+            val mergedExams = examRepository.mergeSyncedExams(semesterId, syncedExams)
+
+            // 2. Fetch All-Semester Grades in a single call
+            val gradesRaw = apiCall(
+                path = "/student/exam/grade/get-grades",
+                params = mapOf(
+                    "biz_type_id" to bizId,
+                    "kind" to "all",
+                    "token" to token
+                ),
+                signKey = secretKey,
+                useWebVpn = useWebVpn
+            )
+            val gradesObj = JSONObject(gradesRaw)
+            val totalCredits = gradesObj.opt("total_credits")?.toString().orEmpty().takeIf { it != "null" }.orEmpty().trim()
+            val totalGp = gradesObj.opt("total_gp")?.toString().orEmpty().takeIf { it != "null" }.orEmpty().trim()
+            val semLessonsArr = gradesObj.optJSONArray("semester_lessons") ?: JSONArray()
+            val semesters = buildList {
+                for (i in 0 until semLessonsArr.length()) {
+                    val so = semLessonsArr.optJSONObject(i) ?: continue
+                    val semId = so.opt("id")?.toString().orEmpty().takeIf { it != "null" }.orEmpty().trim()
+                    val semCode = so.optString("code", "").trim()
+                    val semCredits = so.opt("semester_credits")?.toString().orEmpty().takeIf { it != "null" }.orEmpty().trim()
+                    val semGp = so.opt("semester_gp")?.toString().orEmpty().takeIf { it != "null" }.orEmpty().trim()
+                    val lesArr = so.optJSONArray("lessons") ?: JSONArray()
+                    val lessons = buildList {
+                        for (j in 0 until lesArr.length()) {
+                            val lo = lesArr.optJSONObject(j) ?: continue
+                            val creditStr = lo.opt("course_credit")?.toString().orEmpty().takeIf { it != "null" }.orEmpty().trim()
+                            val gpStr = lo.opt("course_gp")?.toString().orEmpty().takeIf { it != "null" }.orEmpty().trim()
+                            val subArr = lo.optJSONArray("exam_grades") ?: JSONArray()
+                            val subs = buildList {
+                                for (k in 0 until subArr.length()) {
+                                    val sub = subArr.optJSONObject(k) ?: continue
+                                    add(
+                                        GradeSubItem(
+                                            type = sub.optString("type", "").trim(),
+                                            scoreText = sub.optString("score_text", "").trim(),
+                                            passed = GradeRepository.parseFlexibleBoolean(sub, "passed", true)
+                                        )
+                                    )
+                                }
+                            }
+                            add(
+                                GradeLesson(
+                                    id = lo.opt("id")?.toString().orEmpty().takeIf { it != "null" }.orEmpty().trim(),
+                                    courseCode = lo.optString("course_code", "").trim(),
+                                    courseName = lo.optString("course_name", "").trim(),
+                                    credit = creditStr.toDoubleOrNull() ?: 0.0,
+                                    creditText = creditStr.ifBlank { "0" },
+                                    gp = gpStr.toDoubleOrNull() ?: 0.0,
+                                    gpText = gpStr.ifBlank { "0.0" },
+                                    scoreText = lo.optString("score_text", "").trim(),
+                                    passed = GradeRepository.parseFlexibleBoolean(lo, "passed", true),
+                                    courseType = lo.optString("course_type", "").trim(),
+                                    subGrades = subs
+                                )
+                            )
+                        }
+                    }
+                    add(
+                        GradeSemester(
+                            id = semId,
+                            code = semCode.ifBlank { "学期 $semId" },
+                            semesterCredits = semCredits,
+                            semesterGp = semGp,
+                            lessons = lessons
+                        )
+                    )
+                }
+            }
+            val incomingGrades = GradeSnapshot(
+                totalCredits = totalCredits,
+                totalGp = totalGp,
+                semesters = semesters,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            val gradeResult = gradeRepository.saveAndDiff(incomingGrades)
+
+            SyncDiagnosticLog.log(
+                "Academic",
+                "ok vpn=$useWebVpn exams=${syncedExams.size} semesters=${semesters.size} newGrades=${gradeResult.newlyPublished.size}"
+            )
+            AcademicSyncOutput(exams = mergedExams, gradeResult = gradeResult)
         }
     }
 

@@ -143,11 +143,13 @@ fun SettingsScreen(
         }
     }
 
+    var pendingWidgetBgCropUri by remember { mutableStateOf<Uri?>(null) }
+
     val widgetBgPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            viewModel.setWidgetBackgroundUri(uri)
+            pendingWidgetBgCropUri = uri
         }
     }
 
@@ -278,10 +280,31 @@ fun SettingsScreen(
     if (pendingAvatarCropUri != null) {
         AvatarCropDialog(
             uri = pendingAvatarCropUri!!,
+            isCircular = true,
+            aspectRatio = 1f,
+            outputWidth = 320,
+            outputHeight = 320,
+            title = "移动和缩放头像",
             onDismiss = { pendingAvatarCropUri = null },
             onConfirm = { croppedBitmap ->
                 pendingAvatarCropUri = null
                 viewModel.saveAccountAvatarBitmap(croppedBitmap)
+            }
+        )
+    }
+
+    if (pendingWidgetBgCropUri != null) {
+        AvatarCropDialog(
+            uri = pendingWidgetBgCropUri!!,
+            isCircular = false,
+            aspectRatio = 1.6f,
+            outputWidth = 960,
+            outputHeight = 600,
+            title = "框选小组件背景区域",
+            onDismiss = { pendingWidgetBgCropUri = null },
+            onConfirm = { croppedBitmap ->
+                pendingWidgetBgCropUri = null
+                viewModel.saveWidgetBackgroundBitmap(croppedBitmap)
             }
         )
     }
@@ -1576,6 +1599,68 @@ private fun NotificationsSettingsContent(
             )
         }
     }
+
+    IosSettingsSection(title = "学业与成绩提醒") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("考前提醒", fontSize = 15.sp, color = palette.textPrimary)
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "考前 1 天 20:00 与考前 45 分钟推送考场与座位提醒",
+                    fontSize = 12.sp,
+                    color = palette.textSecondary
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            IosSwitch(
+                checked = state.examReminderEnabled,
+                onCheckedChange = { wantEnable ->
+                    if (wantEnable && !ClassAutomationManager.hasNotificationPermission(context) &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    ) {
+                        onRequestNotificationPermission()
+                    }
+                    viewModel.setExamReminderEnabled(wantEnable)
+                }
+            )
+        }
+
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = palette.separator,
+            modifier = Modifier.padding(vertical = 12.dp)
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("新出成绩提醒", fontSize = 15.sp, color = palette.textPrimary)
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "后台自动同步检测到新发布科目成绩时立即通知（首次同步不刷屏）",
+                    fontSize = 12.sp,
+                    color = palette.textSecondary
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            IosSwitch(
+                checked = state.gradeAlertEnabled,
+                onCheckedChange = { wantEnable ->
+                    if (wantEnable && !ClassAutomationManager.hasNotificationPermission(context) &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    ) {
+                        onRequestNotificationPermission()
+                    }
+                    viewModel.setGradeAlertEnabled(wantEnable)
+                }
+            )
+        }
+    }
 }
 
 @Composable
@@ -1585,6 +1670,37 @@ private fun AppearanceSettingsContent(
     onPickWidgetBg: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
+
+    IosSettingsSection(title = "深色模式（外观主题）") {
+        val modes = listOf("system" to "跟随系统", "light" to "浅色", "dark" to "纯黑夜间")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (palette.isDark) Color(0x1EFFFFFF) else Color(0x0F000000))
+                .padding(3.dp)
+        ) {
+            modes.forEach { (key, label) ->
+                val selected = state.themeMode == key
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) palette.solidCard else Color.Transparent)
+                        .clickable { viewModel.setThemeMode(key) }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) palette.textPrimary else palette.textSecondary
+                    )
+                }
+            }
+        }
+    }
 
     IosSettingsSection(title = "界面材质与配色") {
         Row(

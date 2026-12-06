@@ -17,6 +17,8 @@ import androidx.work.WorkerParameters
 import com.drift.schedule.automation.ClassAutomationManager
 import com.drift.schedule.data.AppPreferences
 import com.drift.schedule.data.CredentialStore
+import com.drift.schedule.data.ExamRepository
+import com.drift.schedule.data.GradeRepository
 import com.drift.schedule.data.PartnerSyncFetchResult
 import com.drift.schedule.data.ScheduleRepository
 import com.drift.schedule.data.ScheduleShareClient
@@ -116,13 +118,25 @@ class DailyAutoSyncWorker(
             }
         }
 
-        // Also refresh dormitory water & electricity balances silently if campus credentials are configured
+        // Also refresh dormitory water & electricity balances and exams/grades silently if campus credentials are configured
         if (hasCampus) {
+            val syncClient = SchoolSyncClient(credStore, repo)
             runCatching {
-                val syncClient = SchoolSyncClient(credStore, repo)
                 val utilityClient = UtilitySyncClient(credStore, UtilityRepository(context), syncClient)
                 utilityClient.fetchAndCache().onSuccess { snapshot ->
                     ClassAutomationManager.checkAndNotifyLowUtilityBalance(context, snapshot)
+                }
+            }
+            runCatching {
+                syncClient.synchronizeAcademic(
+                    examRepository = ExamRepository(context),
+                    gradeRepository = GradeRepository(context),
+                    manual = false
+                ).onSuccess { academic ->
+                    ClassAutomationManager.scheduleNextExamReminder(context)
+                    if (academic.gradeResult.hadPreviousCache && academic.gradeResult.newlyPublished.isNotEmpty()) {
+                        ClassAutomationManager.notifyNewGrades(context, academic.gradeResult.newlyPublished)
+                    }
                 }
             }
         }
@@ -293,6 +307,7 @@ object WidgetRefreshScheduler {
         runCatching { DriftScheduleWidget().updateAll(appContext) }
         runCatching { DriftWidget4x4().updateAll(appContext) }
         runCatching { DriftUtilityWidget().updateAll(appContext) }
+        runCatching { DriftExamWidget().updateAll(appContext) }
         runCatching { ClassAutomationManager.evaluateAndSchedule(appContext) }
     }
 

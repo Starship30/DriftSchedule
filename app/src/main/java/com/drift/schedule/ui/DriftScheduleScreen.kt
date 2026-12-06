@@ -134,7 +134,7 @@ import java.time.temporal.TemporalAdjusters
 private enum class DriftTab(val label: String, val icon: ImageVector) {
     SCHEDULE("课表", IosIcons.Calendar),
     LIFE("生活", IosIcons.Bolt),
-    NOTES("备注", IosIcons.DocText),
+    ACADEMIC("学业", IosIcons.GraduationCap),
     SETTINGS("设置", IosIcons.Gear)
 }
 
@@ -211,7 +211,7 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                         viewModel = viewModel,
                         bottomContentPadding = bottomBarInsetDp
                     )
-                    DriftTab.NOTES -> NotesScreen(
+                    DriftTab.ACADEMIC -> AcademicScreen(
                         state = state,
                         viewModel = viewModel,
                         bottomContentPadding = bottomBarInsetDp

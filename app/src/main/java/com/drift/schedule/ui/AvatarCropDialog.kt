@@ -30,8 +30,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
@@ -54,11 +57,17 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
- * Full-screen iOS-style circular avatar cropper supporting pinch-to-zoom and drag-to-pan.
+ * Full-screen iOS-style interactive image cropper supporting pinch-to-zoom and drag-to-pan.
+ * Supports both circular avatar cropping (`isCircular = true`) and rounded-rect widget background cropping.
  */
 @Composable
 fun AvatarCropDialog(
     uri: Uri,
+    isCircular: Boolean = true,
+    aspectRatio: Float = 1f,
+    outputWidth: Int = 320,
+    outputHeight: Int = 320,
+    title: String = "移动和缩放",
     onDismiss: () -> Unit,
     onConfirm: (Bitmap) -> Unit
 ) {
@@ -102,18 +111,26 @@ fun AvatarCropDialog(
     var zoom by remember(uri) { mutableFloatStateOf(1f) }
     var offset by remember(uri) { mutableStateOf(Offset.Zero) }
 
-    val cropDiameterPx = remember(containerSize) {
+    val cropFrameSize = remember(containerSize, aspectRatio) {
         if (containerSize.width > 0 && containerSize.height > 0) {
-            minOf(containerSize.width, containerSize.height) * 0.82f
+            val maxW = containerSize.width * 0.86f
+            val maxH = containerSize.height * 0.62f
+            val wFromH = maxH * aspectRatio
+            val w = minOf(maxW, wFromH)
+            val h = w / aspectRatio
+            Size(w, h)
         } else {
-            0f
+            Size.Zero
         }
     }
 
     val bmp = sourceBitmap
-    val baseScale = remember(bmp, cropDiameterPx) {
-        if (bmp != null && cropDiameterPx > 0f) {
-            cropDiameterPx / minOf(bmp.width, bmp.height).toFloat()
+    val baseScale = remember(bmp, cropFrameSize) {
+        if (bmp != null && cropFrameSize.width > 0f && cropFrameSize.height > 0f) {
+            maxOf(
+                cropFrameSize.width / bmp.width.toFloat(),
+                cropFrameSize.height / bmp.height.toFloat()
+            )
         } else {
             1f
         }
@@ -131,13 +148,13 @@ fun AvatarCropDialog(
                 .fillMaxSize()
                 .background(Color.Black)
                 .onSizeChanged { containerSize = it }
-                .pointerInput(bmp, cropDiameterPx, baseScale) {
-                    if (bmp == null || cropDiameterPx <= 0f) return@pointerInput
+                .pointerInput(bmp, cropFrameSize, baseScale) {
+                    if (bmp == null || cropFrameSize.width <= 0f) return@pointerInput
                     detectTransformGestures { _, pan, gestureZoom, _ ->
                         val newZoom = (zoom * gestureZoom).coerceIn(1f, 4f)
                         val effectiveScale = baseScale * newZoom
-                        val maxX = ((bmp.width * effectiveScale - cropDiameterPx) / 2f).coerceAtLeast(0f)
-                        val maxY = ((bmp.height * effectiveScale - cropDiameterPx) / 2f).coerceAtLeast(0f)
+                        val maxX = ((bmp.width * effectiveScale - cropFrameSize.width) / 2f).coerceAtLeast(0f)
+                        val maxY = ((bmp.height * effectiveScale - cropFrameSize.height) / 2f).coerceAtLeast(0f)
                         zoom = newZoom
                         offset = Offset(
                             x = (offset.x + pan.x).coerceIn(-maxX, maxX),
@@ -146,11 +163,11 @@ fun AvatarCropDialog(
                     }
                 }
         ) {
-            if (bmp != null && cropDiameterPx > 0f) {
+            if (bmp != null && cropFrameSize.width > 0f) {
                 val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
                 Image(
                     bitmap = imageBitmap,
-                    contentDescription = "裁剪头像",
+                    contentDescription = "裁剪图片",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .size(
@@ -166,31 +183,47 @@ fun AvatarCropDialog(
                         )
                 )
 
-                // Dark translucent scrim with crisp circular cutout
+                // Dark translucent scrim with crisp circular or rounded-rect cutout
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val radius = cropDiameterPx / 2f
+                    val halfW = cropFrameSize.width / 2f
+                    val halfH = cropFrameSize.height / 2f
                     val center = Offset(size.width / 2f, size.height / 2f)
+                    val frameRect = Rect(
+                        left = center.x - halfW,
+                        top = center.y - halfH,
+                        right = center.x + halfW,
+                        bottom = center.y + halfH
+                    )
                     val fullRect = Path().apply {
                         addRect(Rect(0f, 0f, size.width, size.height))
                     }
-                    val circle = Path().apply {
-                        addOval(
-                            Rect(
-                                left = center.x - radius,
-                                top = center.y - radius,
-                                right = center.x + radius,
-                                bottom = center.y + radius
-                            )
+                    val cutout = Path().apply {
+                        if (isCircular) {
+                            addOval(frameRect)
+                        } else {
+                            val r = 24.dp.toPx()
+                            addRoundRect(RoundRect(frameRect, CornerRadius(r, r)))
+                        }
+                    }
+                    val scrimPath = Path.combine(PathOperation.Difference, fullRect, cutout)
+                    drawPath(path = scrimPath, color = Color.Black.copy(alpha = 0.64f))
+                    if (isCircular) {
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.78f),
+                            radius = halfW,
+                            center = center,
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                    } else {
+                        val r = 24.dp.toPx()
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.78f),
+                            topLeft = Offset(frameRect.left, frameRect.top),
+                            size = Size(frameRect.width, frameRect.height),
+                            cornerRadius = CornerRadius(r, r),
+                            style = Stroke(width = 1.dp.toPx())
                         )
                     }
-                    val scrimPath = Path.combine(PathOperation.Difference, fullRect, circle)
-                    drawPath(path = scrimPath, color = Color.Black.copy(alpha = 0.64f))
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.78f),
-                        radius = radius,
-                        center = center,
-                        style = Stroke(width = 1.dp.toPx())
-                    )
                 }
             } else if (loadFailed) {
                 Text(
@@ -208,7 +241,7 @@ fun AvatarCropDialog(
 
             // Top iOS Hint
             Text(
-                text = "移动和缩放",
+                text = title,
                 color = Color.White.copy(alpha = 0.9f),
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
@@ -243,24 +276,29 @@ fun AvatarCropDialog(
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
-                        .clickable(enabled = bmp != null && cropDiameterPx > 0f) {
+                        .clickable(enabled = bmp != null && cropFrameSize.width > 0f) {
                             val currentBmp = bmp ?: return@clickable
                             val effectiveScale = baseScale * zoom
-                            val cropSideBmp = cropDiameterPx / effectiveScale
+                            val cropWBmp = cropFrameSize.width / effectiveScale
+                            val cropHBmp = cropFrameSize.height / effectiveScale
                             val centerX = currentBmp.width / 2f - offset.x / effectiveScale
                             val centerY = currentBmp.height / 2f - offset.y / effectiveScale
-                            val srcLeft = (centerX - cropSideBmp / 2f)
+                            val srcLeft = (centerX - cropWBmp / 2f)
                                 .roundToInt()
                                 .coerceIn(0, (currentBmp.width - 1).coerceAtLeast(0))
-                            val srcTop = (centerY - cropSideBmp / 2f)
+                            val srcTop = (centerY - cropHBmp / 2f)
                                 .roundToInt()
                                 .coerceIn(0, (currentBmp.height - 1).coerceAtLeast(0))
-                            val srcSize = cropSideBmp
+                            val srcW = cropWBmp
                                 .roundToInt()
-                                .coerceAtMost(minOf(currentBmp.width - srcLeft, currentBmp.height - srcTop))
+                                .coerceAtMost(currentBmp.width - srcLeft)
                                 .coerceAtLeast(1)
-                            val cropped = Bitmap.createBitmap(currentBmp, srcLeft, srcTop, srcSize, srcSize)
-                            val scaled = Bitmap.createScaledBitmap(cropped, 320, 320, true)
+                            val srcH = cropHBmp
+                                .roundToInt()
+                                .coerceAtMost(currentBmp.height - srcTop)
+                                .coerceAtLeast(1)
+                            val cropped = Bitmap.createBitmap(currentBmp, srcLeft, srcTop, srcW, srcH)
+                            val scaled = Bitmap.createScaledBitmap(cropped, outputWidth, outputHeight, true)
                             if (cropped !== currentBmp && cropped !== scaled) cropped.recycle()
                             onConfirm(scaled)
                         }

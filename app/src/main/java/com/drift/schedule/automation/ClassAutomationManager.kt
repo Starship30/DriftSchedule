@@ -20,6 +20,9 @@ import com.drift.schedule.MainActivity
 import com.drift.schedule.R
 import com.drift.schedule.data.AppPreferences
 import com.drift.schedule.data.CourseEvent
+import com.drift.schedule.data.ExamItem
+import com.drift.schedule.data.ExamRepository
+import com.drift.schedule.data.GradeLesson
 import com.drift.schedule.data.ScheduleRepository
 import com.drift.schedule.data.UtilitySnapshot
 import java.time.LocalDateTime
@@ -29,7 +32,12 @@ import java.time.temporal.ChronoUnit
 
 class ClassAutomationReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        ClassAutomationManager.evaluateAndSchedule(context.applicationContext)
+        val appContext = context.applicationContext
+        if (intent.action == ClassAutomationManager.ACTION_EXAM_REMINDER) {
+            ClassAutomationManager.handleExamReminderAlarm(appContext, intent)
+        } else {
+            ClassAutomationManager.evaluateAndSchedule(appContext)
+        }
     }
 }
 
@@ -49,11 +57,19 @@ object ClassAutomationManager {
 
     private const val CHANNEL_ID = "drift_class_live_updates_v2"
     private const val UTILITY_ALERT_CHANNEL_ID = "drift_utility_low_alert"
+    private const val EXAM_ALERT_CHANNEL_ID = "drift_exam_reminder"
+    private const val GRADE_ALERT_CHANNEL_ID = "drift_grade_alert"
     private const val NOTIFICATION_ID = 20261
     private const val UTILITY_ALERT_NOTIFICATION_ID = 20262
+    private const val EXAM_ALERT_NOTIFICATION_ID = 20263
+    private const val GRADE_ALERT_NOTIFICATION_ID = 20264
     private const val UTILITY_ALERT_COOLDOWN_MS = 12 * 60 * 60 * 1000L
     private const val REQ_AUTOMATION_ALARM = 40101
+    private const val REQ_EXAM_REMINDER_ALARM = 40201
     private const val ACTION_AUTOMATION_TICK = "com.drift.schedule.action.CLASS_AUTOMATION_TICK"
+    const val ACTION_EXAM_REMINDER = "com.drift.schedule.action.EXAM_REMINDER"
+    private const val EXTRA_EXAM_TITLE = "exam_title"
+    private const val EXTRA_EXAM_BODY = "exam_body"
     private const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -69,6 +85,7 @@ object ClassAutomationManager {
 
     fun evaluateAndSchedule(context: Context) {
         val appContext = context.applicationContext
+        scheduleNextExamReminder(appContext)
         val prefs = AppPreferences(appContext)
         val autoMute = prefs.autoMuteEnabled
         val ongoingStatus = prefs.ongoingStatusNotificationEnabled
@@ -131,6 +148,7 @@ object ClassAutomationManager {
 
     fun restoreIfMuted(context: Context) {
         val appContext = context.applicationContext
+        scheduleNextExamReminder(appContext)
         val prefs = AppPreferences(appContext)
         if (prefs.isMutedByApp) {
             restoreOriginalAudioState(appContext, prefs)
@@ -331,6 +349,7 @@ object ClassAutomationManager {
      */
     fun checkAndNotifyLowUtilityBalance(context: Context, snapshot: UtilitySnapshot) {
         val appContext = context.applicationContext
+        scheduleNextExamReminder(appContext)
         val prefs = AppPreferences(appContext)
         if (!prefs.utilityLowAlertEnabled || !hasNotificationPermission(appContext)) return
 
@@ -391,6 +410,186 @@ object ClassAutomationManager {
 
         nm.notify(UTILITY_ALERT_NOTIFICATION_ID, notification)
         prefs.lastUtilityAlertMillis = nowMs
+    }
+
+    /**
+     * Schedules the nearest upcoming exam reminder via AlarmManager:
+     * 1. Day before exam at 20:00
+     * 2. 45 minutes before exam start
+     * Automatically chains to the next exam reminder after firing.
+     */
+    fun scheduleNextExamReminder(context: Context) {
+        val appContext = context.applicationContext
+        val prefs = AppPreferences(appContext)
+        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        if (!prefs.examReminderEnabled) {
+            alarmManager.cancel(buildExamReminderPendingIntent(appContext, "", ""))
+            return
+        }
+
+        val now = LocalDateTime.now()
+        val upcoming = ExamRepository(appContext).load().upcoming(now)
+        if (upcoming.isEmpty()) {
+            alarmManager.cancel(buildExamReminderPendingIntent(appContext, "", ""))
+            return
+        }
+
+        data class ExamTrigger(val triggerAt: LocalDateTime, val title: String, val body: String)
+        val triggers = mutableListOf<ExamTrigger>()
+        for (exam in upcoming) {
+            val startDt = exam.startDateTime() ?: continue
+            val locationPart = buildString {
+                if (exam.placeName.isNotBlank()) append(exam.placeName)
+                if (exam.seatNo.isNotBlank()) {
+                    if (isNotEmpty()) append(" · ")
+                    append("座位 ${exam.seatNo}")
+                }
+            }.ifBlank { "考场待定" }
+
+            val eveAt = startDt.toLocalDate().minusDays(1).atTime(20, 0)
+            if (eveAt.isAfter(now)) {
+                triggers.add(
+                    ExamTrigger(
+                        triggerAt = eveAt,
+                        title = "明日考试提醒 · ${exam.courseName}",
+                        body = "明天 ${exam.timeRangeLabel()} · $locationPart"
+                    )
+                )
+            }
+            val pre45 = startDt.minusMinutes(45)
+            if (pre45.isAfter(now)) {
+                triggers.add(
+                    ExamTrigger(
+                        triggerAt = pre45,
+                        title = "考前 45 分钟 · ${exam.courseName}",
+                        body = "今日 ${exam.timeRangeLabel()} · $locationPart"
+                    )
+                )
+            }
+        }
+
+        val next = triggers.minByOrNull { it.triggerAt }
+        if (next == null) {
+            alarmManager.cancel(buildExamReminderPendingIntent(appContext, "", ""))
+            return
+        }
+
+        val pi = buildExamReminderPendingIntent(appContext, next.title, next.body)
+        val triggerMillis = next.triggerAt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+        runCatching {
+            if (canExact) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pi)
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pi)
+            }
+        }.onFailure {
+            runCatching { alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pi) }
+        }
+    }
+
+    fun handleExamReminderAlarm(context: Context, intent: Intent) {
+        val appContext = context.applicationContext
+        val prefs = AppPreferences(appContext)
+        if (prefs.examReminderEnabled && hasNotificationPermission(appContext)) {
+            val title = intent.getStringExtra(EXTRA_EXAM_TITLE).orEmpty().ifBlank { "考试提醒" }
+            val body = intent.getStringExtra(EXTRA_EXAM_BODY).orEmpty()
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(
+                    EXAM_ALERT_CHANNEL_ID,
+                    "考前提醒",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "考前一天 20:00 与考前 45 分钟提醒考场与座位号"
+                }
+                nm.createNotificationChannel(ch)
+            }
+            val openIntent = Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                appContext,
+                2,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = NotificationCompat.Builder(appContext, EXAM_ALERT_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_schedule)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(EXAM_ALERT_NOTIFICATION_ID, notification)
+        }
+        scheduleNextExamReminder(appContext)
+    }
+
+    /**
+     * Pushes a notification when background/manual sync detects newly published grades.
+     * Caller ensures this is NOT invoked on the very first initial sync.
+     */
+    fun notifyNewGrades(context: Context, newLessons: List<GradeLesson>) {
+        if (newLessons.isEmpty()) return
+        val appContext = context.applicationContext
+        val prefs = AppPreferences(appContext)
+        if (!prefs.gradeAlertEnabled || !hasNotificationPermission(appContext)) return
+
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(
+                GRADE_ALERT_CHANNEL_ID,
+                "新出成绩提醒",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "教务系统发布新科目成绩时推送提醒"
+            }
+            nm.createNotificationChannel(ch)
+        }
+
+        val title = if (newLessons.size == 1) {
+            "新出成绩 · ${newLessons.first().courseName}"
+        } else {
+            "新出 ${newLessons.size} 门科目成绩"
+        }
+        val body = newLessons.take(3).joinToString("、") { it.courseName } +
+            if (newLessons.size > 3) " 等 ${newLessons.size} 门已出分，点此查看" else " 已出分，点此查看"
+
+        val openIntent = Intent(appContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            appContext,
+            3,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(appContext, GRADE_ALERT_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_schedule)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        nm.notify(GRADE_ALERT_NOTIFICATION_ID, notification)
+    }
+
+    private fun buildExamReminderPendingIntent(context: Context, title: String, body: String): PendingIntent {
+        val intent = Intent(context, ClassAutomationReceiver::class.java).apply {
+            action = ACTION_EXAM_REMINDER
+            putExtra(EXTRA_EXAM_TITLE, title)
+            putExtra(EXTRA_EXAM_BODY, body)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            REQ_EXAM_REMINDER_ALARM,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun computeNextWakeTime(

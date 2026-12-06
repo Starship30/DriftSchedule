@@ -4,6 +4,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.drift.schedule.ui.DriftScheduleScreen
 import com.drift.schedule.ui.ScheduleViewModel
@@ -14,8 +17,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            DriftScheduleTheme {
-                val vm: ScheduleViewModel = viewModel()
+            val vm: ScheduleViewModel = viewModel()
+            val uiState by vm.uiState.collectAsStateWithLifecycle()
+            val darkTheme = when (uiState.themeMode) {
+                "dark" -> true
+                "light" -> false
+                else -> isSystemInDarkTheme()
+            }
+            DriftScheduleTheme(darkTheme = darkTheme) {
                 DriftScheduleScreen(viewModel = vm)
             }
         }

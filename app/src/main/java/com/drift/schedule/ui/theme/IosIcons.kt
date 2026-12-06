@@ -660,4 +660,91 @@ object IosIcons {
             }
         }
     }
+
+    /** SF `graduationcap` (学业 Tab) */
+    val GraduationCap: ImageVector by lazy {
+        sfIcon("IosGraduationCap") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.75f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(2.6f, 9.6f)
+                lineTo(12f, 5.2f)
+                lineTo(21.4f, 9.6f)
+                lineTo(12f, 14f)
+                close()
+                moveTo(6.2f, 11.4f)
+                lineTo(6.2f, 16.2f)
+                curveTo(6.2f, 17.8f, 8.8f, 19.2f, 12f, 19.2f)
+                curveTo(15.2f, 19.2f, 17.8f, 17.8f, 17.8f, 16.2f)
+                lineTo(17.8f, 11.4f)
+                moveTo(20.4f, 10.2f)
+                lineTo(20.4f, 15.6f)
+            }
+        }
+    }
+
+    /** SF `eye` (成绩可见) */
+    val Eye: ImageVector by lazy {
+        sfIcon("IosEye") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.75f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(2.4f, 12f)
+                curveTo(4.6f, 7.6f, 8.1f, 5.8f, 12f, 5.8f)
+                curveTo(15.9f, 5.8f, 19.4f, 7.6f, 21.6f, 12f)
+                curveTo(19.4f, 16.4f, 15.9f, 18.2f, 12f, 18.2f)
+                curveTo(8.1f, 18.2f, 4.6f, 16.4f, 2.4f, 12f)
+                close()
+                moveTo(14.8f, 12f)
+                arcToRelative(2.8f, 2.8f, 0f, true, true, -5.6f, 0f)
+                arcToRelative(2.8f, 2.8f, 0f, true, true, 5.6f, 0f)
+            }
+        }
+    }
+
+    /** SF `eye.slash` (成绩防窥隐藏) */
+    val EyeSlash: ImageVector by lazy {
+        sfIcon("IosEyeSlash") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.75f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(3.2f, 3.2f)
+                lineTo(20.8f, 20.8f)
+                moveTo(9.8f, 6.1f)
+                curveTo(10.5f, 5.9f, 11.2f, 5.8f, 12f, 5.8f)
+                curveTo(15.9f, 5.8f, 19.4f, 7.6f, 21.6f, 12f)
+                curveTo(20.7f, 13.8f, 19.5f, 15.2f, 18.1f, 16.3f)
+                moveTo(14.6f, 17.8f)
+                curveTo(13.8f, 18.1f, 12.9f, 18.2f, 12f, 18.2f)
+                curveTo(8.1f, 18.2f, 4.6f, 16.4f, 2.4f, 12f)
+                curveTo(3.5f, 9.8f, 5.0f, 8.2f, 6.8f, 7.2f)
+            }
+        }
+    }
+
+    /** SF `plus` */
+    val Plus: ImageVector by lazy {
+        sfIcon("IosPlus") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.85f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 4.5f)
+                lineTo(12f, 19.5f)
+                moveTo(4.5f, 12f)
+                lineTo(19.5f, 12f)
+            }
+        }
+    }
 }

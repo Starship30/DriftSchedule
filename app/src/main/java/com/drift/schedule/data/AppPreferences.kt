@@ -116,6 +116,23 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_SELECTED_DORM_ROOM_ID, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_SELECTED_DORM_ROOM_ID, value.trim()).apply()
 
+    var examReminderEnabled: Boolean
+        get() = prefs.getBoolean(KEY_EXAM_REMINDER_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_EXAM_REMINDER_ENABLED, value).apply()
+
+    var gradeAlertEnabled: Boolean
+        get() = prefs.getBoolean(KEY_GRADE_ALERT_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_GRADE_ALERT_ENABLED, value).apply()
+
+    var gradeHideScores: Boolean
+        get() = prefs.getBoolean(KEY_GRADE_HIDE_SCORES, false)
+        set(value) = prefs.edit().putBoolean(KEY_GRADE_HIDE_SCORES, value).apply()
+
+    /** "system" | "light" | "dark" */
+    var themeMode: String
+        get() = prefs.getString(KEY_THEME_MODE, "system").orEmpty().ifBlank { "system" }
+        set(value) = prefs.edit().putString(KEY_THEME_MODE, value).apply()
+
     fun clearSyncOverride() {
         prefs.edit()
             .remove(KEY_MANUAL_START_OVERRIDE)
@@ -147,5 +164,9 @@ class AppPreferences(context: Context) {
         private const val KEY_LAST_UTILITY_ALERT_MILLIS = "last_utility_alert_millis"
         private const val KEY_CUSTOM_DORM_LABEL = "custom_dorm_label"
         private const val KEY_SELECTED_DORM_ROOM_ID = "selected_dorm_room_id"
+        private const val KEY_EXAM_REMINDER_ENABLED = "exam_reminder_enabled"
+        private const val KEY_GRADE_ALERT_ENABLED = "grade_alert_enabled"
+        private const val KEY_GRADE_HIDE_SCORES = "grade_hide_scores"
+        private const val KEY_THEME_MODE = "theme_mode"
     }
 }

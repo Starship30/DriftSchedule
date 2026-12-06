@@ -15,6 +15,11 @@ import com.drift.schedule.data.CourseEvent
 import com.drift.schedule.data.CourseNoteRepository
 import com.drift.schedule.data.CourseNotesSnapshot
 import com.drift.schedule.data.CredentialStore
+import com.drift.schedule.data.ExamItem
+import com.drift.schedule.data.ExamRepository
+import com.drift.schedule.data.ExamSnapshot
+import com.drift.schedule.data.GradeRepository
+import com.drift.schedule.data.GradeSnapshot
 import com.drift.schedule.data.NoteScope
 import com.drift.schedule.data.PartnerSyncFetchResult
 import com.drift.schedule.data.ScheduleParser
@@ -47,6 +52,13 @@ data class ScheduleUiState(
     val cached: CachedSchedule,
     val notes: CourseNotesSnapshot = CourseNotesSnapshot(),
     val utility: UtilitySnapshot = UtilitySnapshot(),
+    val exams: ExamSnapshot = ExamSnapshot(),
+    val grades: GradeSnapshot = GradeSnapshot(),
+    val isSyncingAcademic: Boolean = false,
+    val examReminderEnabled: Boolean = true,
+    val gradeAlertEnabled: Boolean = true,
+    val gradeHideScores: Boolean = false,
+    val themeMode: String = "system",
     val isRefreshingUtility: Boolean = false,
     val utilityLowAlertEnabled: Boolean = true,
     val utilityLowThreshold: Float = 10f,
@@ -89,6 +101,8 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
     private val repository = ScheduleRepository(application)
     private val noteRepository = CourseNoteRepository(application)
     private val utilityRepository = UtilityRepository(application)
+    private val examRepository = ExamRepository(application)
+    private val gradeRepository = GradeRepository(application)
     private val credentialStore = CredentialStore(application)
     private val appPreferences = AppPreferences(application)
     private val syncClient = SchoolSyncClient(credentialStore, repository)
@@ -102,6 +116,12 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             cached = repository.loadSchedule(),
             notes = noteRepository.loadAll(),
             utility = utilityRepository.load(),
+            exams = examRepository.load(),
+            grades = gradeRepository.load(),
+            examReminderEnabled = appPreferences.examReminderEnabled,
+            gradeAlertEnabled = appPreferences.gradeAlertEnabled,
+            gradeHideScores = appPreferences.gradeHideScores,
+            themeMode = appPreferences.themeMode,
             utilityLowAlertEnabled = appPreferences.utilityLowAlertEnabled,
             utilityLowThreshold = appPreferences.utilityLowThreshold,
             customDormLabel = appPreferences.customDormLabel,
@@ -913,6 +933,131 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setThemeMode(mode: String) {
+        val clean = if (mode in setOf("system", "light", "dark")) mode else "system"
+        appPreferences.themeMode = clean
+        _uiState.update { it.copy(themeMode = clean) }
+    }
+
+    fun setExamReminderEnabled(enabled: Boolean) {
+        appPreferences.examReminderEnabled = enabled
+        _uiState.update { it.copy(examReminderEnabled = enabled) }
+        ClassAutomationManager.scheduleNextExamReminder(getApplication())
+    }
+
+    fun setGradeAlertEnabled(enabled: Boolean) {
+        appPreferences.gradeAlertEnabled = enabled
+        _uiState.update { it.copy(gradeAlertEnabled = enabled) }
+    }
+
+    fun toggleGradeHideScores() {
+        val next = !_uiState.value.gradeHideScores
+        appPreferences.gradeHideScores = next
+        _uiState.update { it.copy(gradeHideScores = next) }
+    }
+
+    fun saveWidgetBackgroundBitmap(bitmap: Bitmap) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                WidgetBackgroundStore.saveBitmap(getApplication(), bitmap)
+            }
+            result.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        hasCustomWidgetBg = true,
+                        snackbarMessage = "已设置小组件自定义背景图，全部小组件已重绘。"
+                    )
+                }
+                WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(snackbarMessage = "保存小组件背景失败：${err.message ?: "请重试"}")
+                }
+            }
+        }
+    }
+
+    fun refreshAcademic(silent: Boolean = false) {
+        if (_uiState.value.isSyncingAcademic) return
+        if (!credentialStore.getCredentials().isConfigured) {
+            if (!silent) {
+                _uiState.update { it.copy(snackbarMessage = "请先在「设置 → 校园账号」中登录。") }
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingAcademic = true) }
+            val result = syncClient.synchronizeAcademic(
+                examRepository = examRepository,
+                gradeRepository = gradeRepository,
+                manual = !silent
+            )
+            result.onSuccess { output ->
+                _uiState.update {
+                    it.copy(
+                        exams = output.exams,
+                        grades = output.gradeResult.snapshot,
+                        isSyncingAcademic = false,
+                        snackbarMessage = if (silent) it.snackbarMessage else "考试安排与成绩已更新。"
+                    )
+                }
+                ClassAutomationManager.scheduleNextExamReminder(getApplication())
+                if (output.gradeResult.hadPreviousCache && output.gradeResult.newlyPublished.isNotEmpty()) {
+                    ClassAutomationManager.notifyNewGrades(getApplication(), output.gradeResult.newlyPublished)
+                }
+                WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSyncingAcademic = false,
+                        snackbarMessage = if (silent) it.snackbarMessage else (err.message ?: "同步考试与成绩失败。")
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveManualExam(exam: ExamItem) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) { examRepository.upsertManualExam(exam) }
+            _uiState.update {
+                it.copy(
+                    exams = updated,
+                    snackbarMessage = "已添加考试：${exam.courseName}"
+                )
+            }
+            ClassAutomationManager.scheduleNextExamReminder(getApplication())
+            WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+        }
+    }
+
+    fun updateExamLocalMeta(examId: String, seatNo: String, remark: String) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) { examRepository.updateLocalMeta(examId, seatNo, remark) }
+            _uiState.update {
+                it.copy(
+                    exams = updated,
+                    snackbarMessage = "已保存考场座位与备注"
+                )
+            }
+            ClassAutomationManager.scheduleNextExamReminder(getApplication())
+        }
+    }
+
+    fun deleteManualExam(examId: String) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) { examRepository.deleteExam(examId) }
+            _uiState.update {
+                it.copy(
+                    exams = updated,
+                    snackbarMessage = "已删除该手动考试"
+                )
+            }
+            ClassAutomationManager.scheduleNextExamReminder(getApplication())
+            WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+        }
+    }
+
     fun saveAccountAndSync(username: String, password: String) {
         val cleanUser = username.trim()
         val existing = credentialStore.getCredentials()
@@ -923,8 +1068,25 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
+        val isSwitchingAccount = existing.username.isNotBlank() && cleanUser != existing.username
+        if (isSwitchingAccount) {
+            utilityRepository.clear()
+            examRepository.clear()
+            gradeRepository.clear()
+            appPreferences.customDormLabel = ""
+            appPreferences.selectedDormRoomId = ""
+        }
         credentialStore.saveAccount(cleanUser, password, appPreferences.manualSemesterStartOverride.orEmpty())
-        _uiState.update { it.copy(credentials = credentialStore.getCredentials()) }
+        _uiState.update {
+            it.copy(
+                credentials = credentialStore.getCredentials(),
+                utility = if (isSwitchingAccount) UtilitySnapshot() else it.utility,
+                exams = if (isSwitchingAccount) ExamSnapshot() else it.exams,
+                grades = if (isSwitchingAccount) GradeSnapshot() else it.grades,
+                customDormLabel = if (isSwitchingAccount) "" else it.customDormLabel,
+                selectedDormRoomId = if (isSwitchingAccount) "" else it.selectedDormRoomId
+            )
+        }
         syncNow()
     }
 
@@ -1065,6 +1227,7 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                     }
                     pushMyScheduleSilentlyIfEnabled(result.schedule.rawJson)
                     refreshUtilityBalances(silent = true)
+                    refreshAcademic(silent = true)
                     WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
                 }
                 is SyncResult.Failure -> {
@@ -1116,6 +1279,7 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                     }
                     pushMyScheduleSilentlyIfEnabled(result.schedule.rawJson)
                     refreshUtilityBalances(silent = true)
+                    refreshAcademic(silent = true)
                     WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
                 }
                 is SyncResult.Failure -> {
@@ -1142,20 +1306,29 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             val demo = withContext(Dispatchers.IO) {
                 credentialStore.clearAll()
                 appPreferences.clearSyncOverride()
+                appPreferences.customDormLabel = ""
+                appPreferences.selectedDormRoomId = ""
                 repository.clearUserCache()
                 utilityRepository.clear()
+                examRepository.clear()
+                gradeRepository.clear()
                 repository.loadDemoSchedule()
             }
             _uiState.update {
                 it.copy(
                     cached = demo,
                     utility = UtilitySnapshot(),
+                    exams = ExamSnapshot(),
+                    grades = GradeSnapshot(),
+                    customDormLabel = "",
+                    selectedDormRoomId = "",
                     credentials = credentialStore.getCredentials(),
                     hasManualSemesterStartOverride = false,
                     isOfflineMode = false,
-                    snackbarMessage = "已清除加密凭证与本地课表缓存（课程备注已独立保留）。"
+                    snackbarMessage = "已清除加密凭证与本地缓存（课程备注已独立保留）。"
                 )
             }
+            ClassAutomationManager.scheduleNextExamReminder(getApplication())
             WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
         }
     }

@@ -29,6 +29,24 @@ object WidgetBackgroundStore {
         return runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
     }
 
+    fun saveBitmap(context: Context, bitmap: Bitmap): Result<Unit> = runCatching {
+        val appContext = context.applicationContext
+        try {
+            val targetFile = backgroundFile(appContext)
+            val tmpFile = File(appContext.filesDir, "$FILE_NAME.tmp")
+            FileOutputStream(tmpFile).use { out ->
+                val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                if (!ok) throw IllegalStateException("JPEG 压缩写入失败")
+            }
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     fun saveFromUri(context: Context, uri: Uri): Result<Unit> = runCatching {
         val appContext = context.applicationContext
         val finalBitmap: Bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
