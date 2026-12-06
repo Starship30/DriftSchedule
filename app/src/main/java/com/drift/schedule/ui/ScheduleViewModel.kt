@@ -21,6 +21,9 @@ import com.drift.schedule.data.ScheduleShareClient
 import com.drift.schedule.data.SchoolSyncClient
 import com.drift.schedule.data.ShareCodeResult
 import com.drift.schedule.data.SyncResult
+import com.drift.schedule.data.UtilityRepository
+import com.drift.schedule.data.UtilitySnapshot
+import com.drift.schedule.data.UtilitySyncClient
 import com.drift.schedule.data.WidgetBackgroundStore
 import com.drift.schedule.ui.theme.CourseColorTheme
 import com.drift.schedule.widget.WidgetRefreshScheduler
@@ -39,6 +42,8 @@ import java.time.format.DateTimeFormatter
 data class ScheduleUiState(
     val cached: CachedSchedule,
     val notes: CourseNotesSnapshot = CourseNotesSnapshot(),
+    val utility: UtilitySnapshot = UtilitySnapshot(),
+    val isRefreshingUtility: Boolean = false,
     val selectedDate: LocalDate = LocalDate.now(),
     val credentials: AccountCredentials,
     val remoteJsonUrl: String = "",
@@ -74,9 +79,11 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
 
     private val repository = ScheduleRepository(application)
     private val noteRepository = CourseNoteRepository(application)
+    private val utilityRepository = UtilityRepository(application)
     private val credentialStore = CredentialStore(application)
     private val appPreferences = AppPreferences(application)
     private val syncClient = SchoolSyncClient(credentialStore, repository)
+    private val utilityClient = UtilitySyncClient(credentialStore, utilityRepository, syncClient)
     private var smsNonce: String = ""
     private var smsCountdownJob: Job? = null
 
@@ -85,6 +92,7 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             // Immediately hydrate from local JSON cache without waiting for any network I/O
             cached = repository.loadSchedule(),
             notes = noteRepository.loadAll(),
+            utility = utilityRepository.load(),
             selectedDate = LocalDate.now(),
             credentials = credentialStore.getCredentials(),
             remoteJsonUrl = appPreferences.remoteJsonUrl,
@@ -955,6 +963,7 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                     pushMyScheduleSilentlyIfEnabled(result.schedule.rawJson)
+                    refreshUtilityBalances(silent = true)
                     WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
                 }
                 is SyncResult.Failure -> {
@@ -1005,6 +1014,7 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                     pushMyScheduleSilentlyIfEnabled(result.schedule.rawJson)
+                    refreshUtilityBalances(silent = true)
                     WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
                 }
                 is SyncResult.Failure -> {
@@ -1032,11 +1042,13 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                 credentialStore.clearAll()
                 appPreferences.clearSyncOverride()
                 repository.clearUserCache()
+                utilityRepository.clear()
                 repository.loadDemoSchedule()
             }
             _uiState.update {
                 it.copy(
                     cached = demo,
+                    utility = UtilitySnapshot(),
                     credentials = credentialStore.getCredentials(),
                     hasManualSemesterStartOverride = false,
                     isOfflineMode = false,
@@ -1044,6 +1056,37 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+        }
+    }
+
+    fun refreshUtilityBalances(silent: Boolean = false) {
+        if (_uiState.value.isRefreshingUtility) return
+        if (!credentialStore.getCredentials().isConfigured) {
+            if (!silent) {
+                _uiState.update { it.copy(snackbarMessage = "请先在「设置 → 校园账号」中登录。") }
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingUtility = true) }
+            val result = utilityClient.fetchAndCache()
+            result.onSuccess { snapshot ->
+                _uiState.update {
+                    it.copy(
+                        utility = snapshot,
+                        isRefreshingUtility = false,
+                        snackbarMessage = if (silent) it.snackbarMessage else "宿舍水电已更新：${snapshot.compactSummary()}"
+                    )
+                }
+                WidgetRefreshScheduler.updateAllWidgets(getApplication())
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isRefreshingUtility = false,
+                        snackbarMessage = if (silent) it.snackbarMessage else (err.message ?: "刷新宿舍水电失败。")
+                    )
+                }
+            }
         }
     }
 

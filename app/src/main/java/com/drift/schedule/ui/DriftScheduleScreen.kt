@@ -45,12 +45,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -116,6 +118,7 @@ import com.drift.schedule.data.CourseNotesSnapshot
 import com.drift.schedule.data.NoteScope
 import com.drift.schedule.data.ParsedSchedule
 import com.drift.schedule.data.ResolvedCourseNote
+import com.drift.schedule.data.UtilitySnapshot
 import com.drift.schedule.data.weekdayChinese
 import com.drift.schedule.ui.theme.CourseColorTheme
 import com.drift.schedule.ui.theme.CoursePalette
@@ -715,6 +718,19 @@ private fun ScheduleMainPage(
                         onCourseClick = { editingNoteEvent = it }
                     )
                 }
+
+                // Minimalist Dormitory Water & Electricity Card (when logged in or cached)
+                if (state.utility.hasData || state.credentials.isConfigured) {
+                    item {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        DormUtilitySummaryCard(
+                            utility = state.utility,
+                            isRefreshing = state.isRefreshingUtility,
+                            liquidGlassEnabled = state.liquidGlassEnabled,
+                            onRefresh = { viewModel.refreshUtilityBalances(silent = false) }
+                        )
+                    }
+                }
             }
         }
 
@@ -748,9 +764,9 @@ private fun ScheduleMainPage(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "DriftSchedule",
+                                text = "Drift",
                                 color = palette.textPrimary,
-                                fontSize = 20.sp,
+                                fontSize = 21.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 letterSpacing = (-0.4).sp
                             )
@@ -1269,6 +1285,112 @@ private fun IosCourseCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DormUtilitySummaryCard(
+    utility: UtilitySnapshot,
+    isRefreshing: Boolean,
+    liquidGlassEnabled: Boolean,
+    onRefresh: () -> Unit
+) {
+    val palette = LocalGlassPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .iosCardSurface(
+                liquidGlassEnabled = liquidGlassEnabled,
+                cornerRadius = 18.dp
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Bolt,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = utility.roomLabel.ifBlank { "宿舍水电" },
+                color = palette.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = onRefresh,
+                enabled = !isRefreshing,
+                modifier = Modifier.size(26.dp)
+            ) {
+                if (isRefreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = palette.accent
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "刷新水电",
+                        tint = palette.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (!utility.hasData) {
+            Text(
+                text = "轻点右上角刷新即可拉取宿舍电费与水费余量",
+                color = palette.textSecondary,
+                fontSize = 12.sp
+            )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                utility.meters.take(3).forEach { meter ->
+                    val valueColor = when {
+                        meter.isLowBalance -> palette.danger
+                        meter.isWater -> palette.accent
+                        else -> palette.textPrimary
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (palette.isDark) Color(0x14FFFFFF) else Color(0x08000000))
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = meter.shortLabel,
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "${meter.surplusText} ${meter.unit}",
+                            color = valueColor,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }

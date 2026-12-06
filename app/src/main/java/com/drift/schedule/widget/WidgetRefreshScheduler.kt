@@ -22,6 +22,8 @@ import com.drift.schedule.data.ScheduleRepository
 import com.drift.schedule.data.ScheduleShareClient
 import com.drift.schedule.data.SchoolSyncClient
 import com.drift.schedule.data.SyncResult
+import com.drift.schedule.data.UtilityRepository
+import com.drift.schedule.data.UtilitySyncClient
 import com.drift.schedule.data.nextTransitionTime
 import java.time.Duration
 import java.time.LocalDateTime
@@ -111,6 +113,15 @@ class DailyAutoSyncWorker(
                         configuredBaseUrl = appPrefs.shareApiBaseUrl
                     )
                 }
+            }
+        }
+
+        // Also refresh dormitory water & electricity balances silently if campus credentials are configured
+        if (hasCampus) {
+            runCatching {
+                val syncClient = SchoolSyncClient(credStore, repo)
+                val utilityClient = UtilitySyncClient(credStore, UtilityRepository(context), syncClient)
+                utilityClient.fetchAndCache()
             }
         }
 
@@ -279,6 +290,7 @@ object WidgetRefreshScheduler {
         runCatching { DriftWidget2x2().updateAll(appContext) }
         runCatching { DriftScheduleWidget().updateAll(appContext) }
         runCatching { DriftWidget4x4().updateAll(appContext) }
+        runCatching { DriftUtilityWidget().updateAll(appContext) }
         runCatching { ClassAutomationManager.evaluateAndSchedule(appContext) }
     }
 

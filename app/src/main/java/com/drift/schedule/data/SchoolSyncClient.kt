@@ -177,6 +177,26 @@ class SchoolSyncClient(
         }
     }
 
+    /**
+     * Ensures a valid CAS `idToken` is available (reusing cached token or silently refreshing
+     * with saved account/password). Used by both schedule sync and Smart Energy utility sync.
+     */
+    suspend fun ensureValidIdToken(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val existing = credentialStore.idToken
+            if (isJwtValid(existing)) return@runCatching existing
+            val creds = credentialStore.getCredentials()
+            if (creds.hasPasswordCredentials) {
+                val (newIdToken, newRefresh) = passwordLogin(creds.username, creds.password)
+                credentialStore.idToken = newIdToken
+                if (newRefresh.isNotBlank()) credentialStore.refreshToken = newRefresh
+                newIdToken
+            } else {
+                throw SyncException("auth", "学校登录态已过期，请重新登录学校账号。")
+            }
+        }
+    }
+
     suspend fun synchronize(
         manual: Boolean = true,
         onProgress: (String) -> Unit = {}
@@ -511,6 +531,7 @@ class SchoolSyncClient(
         var lastDetail = ""
 
         for (hop in 0 until 3) {
+            SyncDiagnosticLog.log("WebVPN", "hop=$hop GET ${SyncDiagnosticLog.sanitizeUrl(currentUrl)}")
             val req = Request.Builder()
                 .url(currentUrl)
                 .header(
@@ -526,11 +547,16 @@ class SchoolSyncClient(
             client.newCall(req).execute().use { response ->
                 lastCode = response.code
                 val setCookies = response.headers("Set-Cookie")
+                val location = response.header("Location").orEmpty()
+                SyncDiagnosticLog.log(
+                    "WebVPN",
+                    "hop=$hop -> HTTP $lastCode setCookies=[${SyncDiagnosticLog.cookieNamesOnly(setCookies)}] loc=${SyncDiagnosticLog.sanitizeUrl(location)}"
+                )
                 rememberWebVpnCookies(setCookies)
                 if (credentialStore.hasWebVpnSession()) {
+                    SyncDiagnosticLog.log("WebVPN", "ticket acquired on hop=$hop")
                     return
                 }
-                val location = response.header("Location").orEmpty()
                 val body = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
                 lastDetail = extractServerMessage(body, location.take(80))
                 if (lastCode in 300..399 && location.startsWith(WEBVPN_HOST)) {
@@ -754,6 +780,15 @@ class SchoolSyncClient(
             client.newCall(builder.build()).execute().use { response ->
                 val status = response.code
                 val setCookies = response.headers("Set-Cookie")
+                if (status != 200 || isWebVpnHost || isCasHost) {
+                    val loc = response.header("Location").orEmpty()
+                    SyncDiagnosticLog.log(
+                        if (isWebVpnHost) "WebVPN" else if (isCasHost) "CAS" else "JW",
+                        "$httpMethod ${SyncDiagnosticLog.sanitizeUrl(targetUrl)} -> HTTP $status" +
+                            (if (setCookies.isNotEmpty()) " cookies=[${SyncDiagnosticLog.cookieNamesOnly(setCookies)}]" else "") +
+                            (if (loc.isNotEmpty()) " loc=${SyncDiagnosticLog.sanitizeUrl(loc)}" else "")
+                    )
+                }
                 if (isWebVpnHost) {
                     rememberWebVpnCookies(setCookies)
                     rememberRoutingCookie(setCookies)
