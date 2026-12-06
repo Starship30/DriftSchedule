@@ -4,12 +4,9 @@ import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,13 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,14 +27,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,10 +59,6 @@ fun LifeScreen(
     val palette = LocalGlassPalette.current
     val context = LocalContext.current
     val utility = state.utility
-    var showDormPickerDialog by remember { mutableStateOf(false) }
-    val effectiveDormLabel = state.customDormLabel
-        .ifBlank { utility.roomLabel }
-        .ifBlank { "点击选择宿舍" }
 
     val lightMeter = utility.meters.firstOrNull { !it.isWater && !it.shortLabel.contains("空调") }
     val acMeter = utility.meters.firstOrNull { !it.isWater && it.shortLabel.contains("空调") }
@@ -136,29 +119,13 @@ fun LifeScreen(
                         letterSpacing = (-0.6).sp
                     )
                     Spacer(modifier = Modifier.height(2.dp))
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { showDormPickerDialog = true }
-                            .padding(end = 6.dp, top = 1.dp, bottom = 1.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = effectiveDormLabel,
-                            color = palette.textSecondary,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (state.customDormLabel.isNotBlank() || utility.roomLabel.isNotBlank()) "切换" else "选择",
-                            color = palette.accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
+                    Text(
+                        text = utility.roomLabel.ifBlank { "宿舍水电与校园网" },
+                        color = palette.textSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 IconButton(
                     onClick = { viewModel.refreshUtilityBalances(silent = false) },
@@ -262,19 +229,23 @@ fun LifeScreen(
                     )
 
                     val daysLeft = netFee?.daysUntilExpire()
+                    val isUnpaidNet = netFee != null && netFee.expireDate.isBlank() && netFee.planName == "未开通套餐"
                     val netValue = when {
                         netFee == null -> "--"
+                        isUnpaidNet -> "未开通"
                         netFee.expireDate.length >= 10 -> netFee.expireDate.substring(5, 10)
                         else -> "¥${netFee.leftMoneyText}"
                     }
-                    val netUnit = if (netFee != null && netFee.expireDate.length >= 10) "到期" else ""
+                    val netUnit = if (netFee != null && !isUnpaidNet && netFee.expireDate.length >= 10) "到期" else ""
                     val netSub = when {
                         netFee == null -> "暂未获取校园网"
+                        isUnpaidNet -> "暂未购买校园网套餐"
                         daysLeft != null && daysLeft >= 0L -> "剩 $daysLeft 天 · ${netFee.planName}"
                         daysLeft != null -> "已到期 · ${netFee.planName}"
                         else -> netFee.planName
                     }
                     val netWarnColor = when {
+                        isUnpaidNet -> null
                         daysLeft != null && daysLeft <= 1L -> redWarn
                         daysLeft != null && daysLeft <= 3L -> orangeWarn
                         else -> null
@@ -363,208 +334,6 @@ fun LifeScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-            }
-        }
-    }
-
-    if (showDormPickerDialog) {
-        val areas = remember { listOf("南一区", "南二区", "北一区", "北二区", "东区", "西区", "校本部") }
-        val buildings = remember {
-            listOf("A栋", "B栋", "C栋", "D栋", "E栋", "F栋", "G栋", "H栋") + (1..20).map { "${it}栋" }
-        }
-        val rooms = remember {
-            (1..9).flatMap { floor -> (1..30).map { num -> "$floor%02d".format(num) } }
-        }
-
-        val currentLabel = state.customDormLabel.ifBlank { utility.roomLabel }
-        val initAreaIdx = remember(currentLabel) {
-            areas.indexOfFirst { currentLabel.contains(it) }.takeIf { it >= 0 } ?: 1
-        }
-        val initBldgIdx = remember(currentLabel) {
-            buildings.indexOfFirst { currentLabel.contains(it, ignoreCase = true) }.takeIf { it >= 0 } ?: 2
-        }
-        val initRoomIdx = remember(currentLabel) {
-            val foundNum = Regex("""\b([1-9]\d{2})\b""").find(currentLabel)?.groupValues?.getOrNull(1)
-            if (foundNum != null) rooms.indexOf(foundNum).takeIf { it >= 0 } ?: 0 else 0
-        }
-
-        val areaState = rememberLazyListState(initialFirstVisibleItemIndex = initAreaIdx)
-        val bldgState = rememberLazyListState(initialFirstVisibleItemIndex = initBldgIdx)
-        val roomState = rememberLazyListState(initialFirstVisibleItemIndex = initRoomIdx)
-
-        val selectedArea by remember { derivedStateOf { areas.getOrElse(areaState.firstVisibleItemIndex) { areas.first() } } }
-        val selectedBldg by remember { derivedStateOf { buildings.getOrElse(bldgState.firstVisibleItemIndex) { buildings.first() } } }
-        val selectedRoom by remember { derivedStateOf { rooms.getOrElse(roomState.firstVisibleItemIndex) { rooms.first() } } }
-        val previewDormLabel = "$selectedArea $selectedBldg $selectedRoom"
-
-        AlertDialog(
-            onDismissRequest = { showDormPickerDialog = false },
-            containerColor = palette.solidCard,
-            titleContentColor = palette.textPrimary,
-            textContentColor = palette.textSecondary,
-            title = {
-                Column {
-                    Text(
-                        text = "选择宿舍",
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = previewDormLabel,
-                        fontSize = 13.sp,
-                        color = palette.accent,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (utility.availableRooms.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(BorderStroke(0.5.dp, palette.separator), RoundedCornerShape(12.dp))
-                        ) {
-                            utility.availableRooms.forEachIndexed { idx, room ->
-                                val isSelected = state.selectedDormRoomId == room.roomId
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            viewModel.saveDormSelection(room.label, room.roomId)
-                                            showDormPickerDialog = false
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = room.label,
-                                        color = palette.textPrimary,
-                                        fontSize = 14.sp,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (isSelected) {
-                                        Text(
-                                            text = "当前",
-                                            color = palette.accent,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                                if (idx < utility.availableRooms.lastIndex) {
-                                    HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
-                                }
-                            }
-                        }
-                    }
-
-                    // iOS-style 3-column scrollable wheel picker
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(156.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(44.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (palette.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f))
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            IosWheelPickerColumn(
-                                items = areas,
-                                listState = areaState,
-                                modifier = Modifier.weight(1.1f)
-                            )
-                            IosWheelPickerColumn(
-                                items = buildings,
-                                listState = bldgState,
-                                modifier = Modifier.weight(0.95f)
-                            )
-                            IosWheelPickerColumn(
-                                items = rooms,
-                                listState = roomState,
-                                modifier = Modifier.weight(0.95f)
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.saveDormSelection(previewDormLabel, state.selectedDormRoomId)
-                        showDormPickerDialog = false
-                    }
-                ) {
-                    Text(
-                        text = "保存",
-                        color = palette.accent,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (state.customDormLabel.isNotBlank() || state.selectedDormRoomId.isNotBlank()) {
-                        TextButton(
-                            onClick = {
-                                viewModel.clearDormSelection()
-                                showDormPickerDialog = false
-                            }
-                        ) {
-                            Text("恢复自动", color = palette.accent)
-                        }
-                    }
-                    TextButton(onClick = { showDormPickerDialog = false }) {
-                        Text("取消", color = palette.textSecondary)
-                    }
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun IosWheelPickerColumn(
-    items: List<String>,
-    listState: androidx.compose.foundation.lazy.LazyListState,
-    modifier: Modifier = Modifier
-) {
-    val palette = LocalGlassPalette.current
-    val snapFling = rememberSnapFlingBehavior(lazyListState = listState)
-    val selectedIndex by remember { derivedStateOf { listState.firstVisibleItemIndex } }
-
-    LazyColumn(
-        state = listState,
-        flingBehavior = snapFling,
-        contentPadding = PaddingValues(vertical = 56.dp),
-        modifier = modifier.height(156.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        itemsIndexed(items) { index, label ->
-            val isSelected = index == selectedIndex
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    color = if (isSelected) palette.textPrimary else palette.textTertiary,
-                    fontSize = if (isSelected) 16.sp else 14.sp,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1
-                )
             }
         }
     }

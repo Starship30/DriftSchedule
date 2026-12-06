@@ -78,8 +78,11 @@ class SchoolSyncClient(
             if (initJson.optInt("code", -1) != 0) {
                 throw SyncException("auth", "[$stage] ${extractServerMessage(initRaw, "短信登录初始化失败。")}")
             }
-            val initNonce = initJson.optJSONObject("data")?.optString("nonce", "").orEmpty()
+            val initDataObj = initJson.optJSONObject("data")
+            val initDataStr = (initJson.opt("data") as? String)?.trim().orEmpty()
+            val initNonce = initDataObj?.optString("nonce", "").orEmpty()
                 .ifBlank { initJson.optString("nonce", "") }
+                .ifBlank { initDataStr }
             if (initNonce.isBlank()) {
                 throw SyncException("data", "[$stage] 未能获取短信会话校验码。")
             }
@@ -106,12 +109,15 @@ class SchoolSyncClient(
                 throw SyncException("auth", "[$stage] ${extractServerMessage(sendRaw, "发送短信验证码失败。")}")
             }
             val sendData = sendJson.optJSONObject("data")
+            val sendDataStr = (sendJson.opt("data") as? String)?.trim().orEmpty()
             if (sendData != null && sendData.has("success") && !sendData.optBoolean("success", true)) {
                 throw SyncException("auth", "[$stage] ${extractServerMessage(sendRaw, "发送短信验证码失败。")}")
             }
             val updatedNonce = sendData?.optString("nonce", "")?.takeIf { it.isNotBlank() }
                 ?: sendJson.optString("nonce", "").takeIf { it.isNotBlank() }
+                ?: sendDataStr.takeIf { it.length >= 8 && !it.contains(" ") }
                 ?: initNonce
+            SyncDiagnosticLog.log("CAS", "smsSend ok nonceUpdated=${updatedNonce != initNonce}")
             updatedNonce
         }
     }
@@ -133,26 +139,41 @@ class SchoolSyncClient(
         val stage = "短信验证码登录(smsLogin)"
         try {
             onProgress("校验短信验证码")
-            val query = encodeFormOrdered(
-                listOf(
-                    "mobile" to cleanMobile,
-                    "smscode" to cleanCode,
-                    "appId" to "APP_ID",
-                    "deviceId" to "DEVICE_ID",
-                    "osType" to "OS_TYPE",
-                    "geo" to "GEO",
-                    "nonce" to nonce
+            fun callSmsLogin(codeParamName: String): String {
+                val query = encodeFormOrdered(
+                    listOf(
+                        "mobile" to cleanMobile,
+                        codeParamName to cleanCode,
+                        "appId" to "APP_ID",
+                        "deviceId" to "DEVICE_ID",
+                        "osType" to "OS_TYPE",
+                        "geo" to "GEO",
+                        "nonce" to nonce
+                    )
                 )
-            )
-            val raw = executeRequest(
-                url = "$AUTH/token/passwordless/smsLogin?$query",
-                formBody = "{}",
-                tokenHeader = "",
-                isAuthEndpoint = true,
-                isAsset = false,
-                httpMethod = "POST",
-                stageLabel = stage
-            )
+                return executeRequest(
+                    url = "$AUTH/token/passwordless/smsLogin?$query",
+                    formBody = "{}",
+                    tokenHeader = "",
+                    isAuthEndpoint = true,
+                    isAsset = false,
+                    httpMethod = "POST",
+                    stageLabel = stage
+                )
+            }
+            val raw = try {
+                callSmsLogin("smscode")
+            } catch (firstErr: SyncException) {
+                if (firstErr.code == "auth") {
+                    try {
+                        callSmsLogin("smsCode")
+                    } catch (_: Exception) {
+                        throw firstErr
+                    }
+                } else {
+                    throw firstErr
+                }
+            }
             val json = runCatching { JSONObject(raw) }.getOrNull()
                 ?: throw SyncException("json", "[$stage] 返回格式异常。")
             val data = json.optJSONObject("data")

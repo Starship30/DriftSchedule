@@ -322,6 +322,11 @@ class UtilitySyncClient(
                 }
             }
 
+        val isUnpaidDefaultPlan = planName.equals("students", ignoreCase = true) ||
+            (planName.isBlank() && leftMoney <= 0.0)
+        val effectivePlanName = if (isUnpaidDefaultPlan) "未开通套餐" else planName.ifBlank { "校园宽带" }
+        val effectiveExpireDate = if (isUnpaidDefaultPlan) "" else expireDate
+
         val usedFlowGb = if (useFlowMb >= 1024.0) {
             String.format("%.1f GB", useFlowMb / 1024.0)
         } else {
@@ -331,8 +336,8 @@ class UtilitySyncClient(
         return NetFeeInfo(
             leftMoney = leftMoney,
             leftMoneyText = String.format("%.2f", leftMoney),
-            planName = planName.ifBlank { "校园宽带" },
-            expireDate = expireDate,
+            planName = effectivePlanName,
+            expireDate = effectiveExpireDate,
             usedFlowGbText = usedFlowGb,
             onlineCount = ipCount,
             maxOnlineCount = ipMaxCount
