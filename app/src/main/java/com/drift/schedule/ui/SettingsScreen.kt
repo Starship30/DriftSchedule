@@ -41,25 +41,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.CloudSync
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.Contrast
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.People
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -99,6 +80,7 @@ import com.drift.schedule.automation.ClassAutomationManager
 import com.drift.schedule.data.ScheduleRepository
 import com.drift.schedule.data.SyncDiagnosticLog
 import com.drift.schedule.ui.theme.CourseColorTheme
+import com.drift.schedule.ui.theme.IosIcons
 import com.drift.schedule.ui.theme.IosPillTextField
 import com.drift.schedule.ui.theme.IosSwitch
 import com.drift.schedule.ui.theme.LiquidGlassSupport
@@ -302,7 +284,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 IosNavigationRow(
-                    icon = Icons.Rounded.ContentPaste,
+                    icon = IosIcons.Clipboard,
                     title = "从剪贴板导入",
                     subtitle = "读取当前剪贴板中的标准课表 JSON",
                     onClick = {
@@ -318,7 +300,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 IosNavigationRow(
-                    icon = Icons.Rounded.FolderOpen,
+                    icon = IosIcons.Folder,
                     title = "选择本地 .json 文件",
                     subtitle = "从手机文件管理中导入课表文件",
                     onClick = {
@@ -331,7 +313,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 IosNavigationRow(
-                    icon = Icons.Rounded.Link,
+                    icon = IosIcons.Link,
                     title = "远程 JSON 订阅链接",
                     subtitle = if (state.remoteJsonUrl.isNotBlank()) "已配置，点击展开修改或立即拉取" else "输入 https:// 课表链接，外网自动回退",
                     onClick = { showRemoteInput = !showRemoteInput }
@@ -364,7 +346,7 @@ fun SettingsScreen(
                             enabled = !state.isSyncing && remoteUrlInput.isNotBlank(),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(IosIcons.ArrowDownCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("立即拉取")
                         }
@@ -451,7 +433,7 @@ private fun SettingsRootPage(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Person,
+                        imageVector = IosIcons.Person,
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(30.dp)
@@ -478,7 +460,7 @@ private fun SettingsRootPage(
                 }
                 Spacer(modifier = Modifier.width(6.dp))
                 Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
+                    imageVector = IosIcons.ChevronRight,
                     contentDescription = null,
                     tint = palette.textTertiary,
                     modifier = Modifier.size(20.dp)
@@ -489,7 +471,7 @@ private fun SettingsRootPage(
         // Group 2: Core Campus Features
         IosGroupedCard {
             IosSettingsBadgeRow(
-                icon = Icons.Rounded.Bolt,
+                icon = IosIcons.Bolt,
                 badgeColor = Color(0xFF32ADE6),
                 title = "宿舍水电与网费",
                 badgeCount = if (state.utilityLowAlertEnabled) lowAlertCount else 0,
@@ -497,7 +479,7 @@ private fun SettingsRootPage(
             )
             IosInsetDivider()
             IosSettingsBadgeRow(
-                icon = Icons.Rounded.CalendarMonth,
+                icon = IosIcons.Calendar,
                 badgeColor = Color(0xFF34C759),
                 title = "课表与数据",
                 value = if (currentWeek > 0) "第 $currentWeek 周" else "离线模式",
@@ -505,7 +487,7 @@ private fun SettingsRootPage(
             )
             IosInsetDivider()
             IosSettingsBadgeRow(
-                icon = Icons.Rounded.People,
+                icon = IosIcons.People,
                 badgeColor = Color(0xFFFF9500),
                 title = "双人 / 情侣课表",
                 value = partnerValue,
@@ -516,7 +498,7 @@ private fun SettingsRootPage(
         // Group 3: Preferences
         IosGroupedCard {
             IosSettingsBadgeRow(
-                icon = Icons.Rounded.Notifications,
+                icon = IosIcons.Bell,
                 badgeColor = Color(0xFFFF453A),
                 title = "通知与提醒",
                 value = notifyValue,
@@ -524,7 +506,7 @@ private fun SettingsRootPage(
             )
             IosInsetDivider()
             IosSettingsBadgeRow(
-                icon = Icons.Rounded.Contrast,
+                icon = IosIcons.CircleHalfFilled,
                 badgeColor = Color(0xFF007AFF),
                 title = "外观与小组件",
                 value = state.courseColorTheme.label,
@@ -535,7 +517,7 @@ private fun SettingsRootPage(
         // Group 4: About & Feedback
         IosGroupedCard {
             IosSettingsBadgeRow(
-                icon = Icons.Rounded.Info,
+                icon = IosIcons.InfoCircle,
                 badgeColor = Color(0xFF8E8E93),
                 title = "关于 Drift 与反馈",
                 value = "v${BuildConfig.VERSION_NAME}",
@@ -582,7 +564,7 @@ private fun SettingsSubPageScaffold(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.ChevronLeft,
+                    imageVector = IosIcons.ChevronLeft,
                     contentDescription = "返回设置",
                     tint = palette.accent,
                     modifier = Modifier.size(24.dp)
@@ -634,7 +616,7 @@ private fun AccountSettingsContent(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Rounded.Person,
+                imageVector = IosIcons.Person,
                 contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier.size(34.dp)
@@ -725,7 +707,7 @@ private fun AccountSettingsContent(
             if (state.isSyncing) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
             } else {
-                Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(IosIcons.ArrowClockwise, contentDescription = null, modifier = Modifier.size(18.dp))
             }
             Spacer(modifier = Modifier.width(6.dp))
             Text("登录并同步", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -803,7 +785,7 @@ private fun AccountSettingsContent(
             if (state.isSyncing) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
             } else {
-                Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(IosIcons.ArrowClockwise, contentDescription = null, modifier = Modifier.size(18.dp))
             }
             Spacer(modifier = Modifier.width(6.dp))
             Text("验证码登录并同步", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -936,7 +918,7 @@ private fun UtilitySettingsContent(
                 if (state.isRefreshingUtility) {
                     CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
                 } else {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(IosIcons.ArrowClockwise, contentDescription = null, modifier = Modifier.size(16.dp))
                 }
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("刷新")
@@ -1127,7 +1109,7 @@ private fun ScheduleDataSettingsContent(
 
     IosSettingsSection(title = "导入与订阅") {
         IosNavigationRow(
-            icon = Icons.Rounded.CloudDownload,
+            icon = IosIcons.ArrowDownCircle,
             title = "导入与订阅课表",
             subtitle = if (state.remoteJsonUrl.isNotBlank()) "已配置远程订阅 · 支持剪贴板与本地文件" else "剪贴板导入 / 选择 .json 文件 / 远程订阅链接",
             onClick = onOpenImportSheet
@@ -1581,7 +1563,7 @@ private fun AppearanceSettingsContent(
 
     IosSettingsSection(title = "桌面小组件") {
         IosNavigationRow(
-            icon = Icons.Rounded.Image,
+            icon = IosIcons.Photo,
             title = "小组件自定义背景图",
             subtitle = if (state.hasCustomWidgetBg) "已启用离屏模糊玻璃背景（点击更换）" else "从相册选图并自动叠加顶栏同款液态玻璃材质",
             onClick = onPickWidgetBg
@@ -1628,7 +1610,7 @@ private fun AppearanceSettingsContent(
                 Text(text = "立即重绘 2×2、4×2、4×4 与宿舍水电卡片", fontSize = 12.sp, color = palette.textSecondary)
             }
             FilledTonalButton(onClick = { viewModel.refreshWidgetManually() }) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(IosIcons.ArrowClockwise, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("刷新")
             }
@@ -1674,7 +1656,7 @@ private fun AboutSettingsContent() {
                 },
                 modifier = Modifier.weight(1f)
             ) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(IosIcons.DocOnDoc, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("复制诊断日志")
             }
@@ -1726,7 +1708,7 @@ private fun AboutSettingsContent() {
                 },
                 modifier = Modifier.weight(1f)
             ) {
-                Icon(Icons.Rounded.BugReport, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(IosIcons.Paperplane, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("发送邮件反馈")
             }
@@ -1846,7 +1828,7 @@ private fun IosSettingsBadgeRow(
         }
         Spacer(modifier = Modifier.width(4.dp))
         Icon(
-            imageVector = Icons.Rounded.ChevronRight,
+            imageVector = IosIcons.ChevronRight,
             contentDescription = null,
             tint = palette.textTertiary,
             modifier = Modifier.size(18.dp)
@@ -1909,7 +1891,7 @@ private fun IosNavigationRow(
             )
         }
         Icon(
-            imageVector = Icons.Rounded.ChevronRight,
+            imageVector = IosIcons.ChevronRight,
             contentDescription = null,
             tint = palette.textTertiary,
             modifier = Modifier.size(20.dp)

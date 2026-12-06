@@ -20,9 +20,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -46,6 +43,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.drift.schedule.data.NoteScope
+import com.drift.schedule.ui.theme.IosIcons
 import com.drift.schedule.ui.theme.IosPillTextField
 import com.drift.schedule.ui.theme.LocalGlassPalette
 
@@ -141,7 +139,7 @@ fun NotesScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.EditNote,
+                        imageVector = IosIcons.PencilLine,
                         contentDescription = null,
                         tint = palette.textTertiary,
                         modifier = Modifier.size(34.dp)
@@ -310,7 +308,7 @@ private fun NotesGroupCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     IconButton(onClick = { onDelete(item) }) {
                         Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
+                            imageVector = IosIcons.Trash,
                             contentDescription = "删除备注",
                             tint = palette.textTertiary,
                             modifier = Modifier.size(19.dp)

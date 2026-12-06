@@ -214,16 +214,16 @@ fun FloatingGlassBar(
     var barRootOffset by remember { mutableStateOf(Offset.Zero) }
     var barSize by remember { mutableStateOf(IntSize.Zero) }
 
-    // Ultra-low tint veil (Light: White 0.10f / Dark: Black 0.18f) for crystal-clear Apple Music glass
+    // Crystal-clear Liquid Glass veil: ZERO gray tint in light mode (pure transparent + subtle blur/refraction)
     val glassVeil = if (palette.isDark) {
-        Color.Black.copy(alpha = 0.18f)
+        Color.Black.copy(alpha = 0.14f)
     } else {
-        Color.White.copy(alpha = 0.10f)
+        Color.Transparent
     }
     val rimBrush = if (palette.isDark) {
         Brush.verticalGradient(
             listOf(
-                Color.White.copy(alpha = 0.18f),
+                Color.White.copy(alpha = 0.16f),
                 Color.Transparent
             )
         )

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,19 +42,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.CloudSync
-import androidx.compose.material.icons.rounded.EditNote
-import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -88,6 +76,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -118,11 +107,11 @@ import com.drift.schedule.data.CourseNotesSnapshot
 import com.drift.schedule.data.NoteScope
 import com.drift.schedule.data.ParsedSchedule
 import com.drift.schedule.data.ResolvedCourseNote
-import com.drift.schedule.data.UtilitySnapshot
 import com.drift.schedule.data.weekdayChinese
 import com.drift.schedule.ui.theme.CourseColorTheme
 import com.drift.schedule.ui.theme.CoursePalette
 import com.drift.schedule.ui.theme.FloatingGlassBar
+import com.drift.schedule.ui.theme.IosIcons
 import com.drift.schedule.ui.theme.IosPillTextField
 import com.drift.schedule.ui.theme.LocalGlassPalette
 import com.drift.schedule.ui.theme.iosCardSurface
@@ -133,9 +122,10 @@ import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 
 private enum class DriftTab(val label: String, val icon: ImageVector) {
-    SCHEDULE("课表", Icons.Filled.CalendarMonth),
-    NOTES("备注", Icons.Filled.Description),
-    SETTINGS("设置", Icons.Filled.Settings)
+    SCHEDULE("课表", IosIcons.Calendar),
+    LIFE("生活", IosIcons.Bolt),
+    NOTES("备注", IosIcons.DocText),
+    SETTINGS("设置", IosIcons.Gear)
 }
 
 @Composable
@@ -202,6 +192,11 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
             ) {
                 when (currentTab) {
                     DriftTab.SCHEDULE -> ScheduleMainPage(
+                        state = state,
+                        viewModel = viewModel,
+                        bottomContentPadding = bottomBarInsetDp
+                    )
+                    DriftTab.LIFE -> LifeScreen(
                         state = state,
                         viewModel = viewModel,
                         bottomContentPadding = bottomBarInsetDp
@@ -393,7 +388,7 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                                             imageVector = tab.icon,
                                             contentDescription = tab.label,
                                             tint = inactiveColor,
-                                            modifier = Modifier.size(25.dp)
+                                            modifier = Modifier.size(23.dp)
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
@@ -411,23 +406,7 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                                 }
                             }
 
-                            // Layer 2 (Middle): Draggable thick-glass selection capsule (1:1 tracking + 1.05x press scale)
-                            val indicatorRimBrush = if (palette.isDark) {
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.18f),
-                                        Color.Transparent
-                                    )
-                                )
-                            } else {
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.42f),
-                                        Color.Transparent,
-                                        Color.Black.copy(alpha = 0.05f)
-                                    )
-                                )
-                            }
+                            // Layer 2 (Middle): Soft neutral gray sliding indicator pill (distinct from crystal-clear glass outer shell)
                             Box(
                                 modifier = Modifier
                                     .offset { IntOffset(indicatorOffsetPx.value.roundToInt(), 0) }
@@ -439,12 +418,8 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                                     }
                                     .clip(CircleShape)
                                     .background(
-                                        if (palette.isDark) Color.White.copy(alpha = if (isDragging) 0.16f else 0.11f)
-                                        else Color.White.copy(alpha = if (isDragging) 0.50f else 0.38f)
-                                    )
-                                    .border(
-                                        BorderStroke(0.55.dp, indicatorRimBrush),
-                                        CircleShape
+                                        if (palette.isDark) Color.White.copy(alpha = if (isDragging) 0.16f else 0.13f)
+                                        else Color.Black.copy(alpha = if (isDragging) 0.09f else 0.07f)
                                     )
                             )
 
@@ -491,7 +466,7 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                                             imageVector = tab.icon,
                                             contentDescription = null,
                                             tint = palette.accent,
-                                            modifier = Modifier.size(25.dp)
+                                            modifier = Modifier.size(23.dp)
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
@@ -718,19 +693,6 @@ private fun ScheduleMainPage(
                         onCourseClick = { editingNoteEvent = it }
                     )
                 }
-
-                // Minimalist Dormitory Water & Electricity Card (when logged in or cached)
-                if (state.utility.hasData || state.credentials.isConfigured) {
-                    item {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        DormUtilitySummaryCard(
-                            utility = state.utility,
-                            isRefreshing = state.isRefreshingUtility,
-                            liquidGlassEnabled = state.liquidGlassEnabled,
-                            onRefresh = { viewModel.refreshUtilityBalances(silent = false) }
-                        )
-                    }
-                }
             }
         }
 
@@ -805,7 +767,7 @@ private fun ScheduleMainPage(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.CloudOff,
+                                    imageVector = IosIcons.CloudSlash,
                                     contentDescription = null,
                                     tint = palette.textSecondary,
                                     modifier = Modifier.size(13.dp)
@@ -826,7 +788,7 @@ private fun ScheduleMainPage(
                             modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
-                                imageVector = if (state.isWeekGridView) Icons.Rounded.ViewAgenda else Icons.Rounded.GridView,
+                                imageVector = if (state.isWeekGridView) IosIcons.ListAgenda else IosIcons.Grid,
                                 contentDescription = if (state.isWeekGridView) "切回日视图" else "切到整周网格",
                                 tint = palette.textPrimary,
                                 modifier = Modifier.size(19.dp)
@@ -846,10 +808,10 @@ private fun ScheduleMainPage(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = Icons.Rounded.CloudSync,
+                                    imageVector = IosIcons.ArrowClockwise,
                                     contentDescription = "同步课表",
                                     tint = palette.accent,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
@@ -881,10 +843,10 @@ private fun ScheduleMainPage(
                             modifier = Modifier.size(28.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.ChevronLeft,
+                                imageVector = IosIcons.ChevronLeft,
                                 contentDescription = "上一周",
                                 tint = palette.textSecondary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
 
@@ -900,10 +862,10 @@ private fun ScheduleMainPage(
                             modifier = Modifier.size(28.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
+                                imageVector = IosIcons.ChevronRight,
                                 contentDescription = "下一周",
                                 tint = palette.textSecondary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -963,7 +925,11 @@ private fun SpringSlidingWeekdayStrip(
 ) {
     val palette = LocalGlassPalette.current
     val selectedIndex = (selectedDate.dayOfWeek.value - 1).coerceIn(0, 6)
-    val stripHeight = if (liquidGlassEnabled) 56.dp else 66.dp
+    val stripHeight = 56.dp
+
+    // High-contrast iOS Indigo for days with classes; low-saturation muted gray for empty days
+    val hasClassNumberColor = if (palette.isDark) Color(0xFF818CF8) else Color(0xFF4F46E5)
+    val emptyDayNumberColor = if (palette.isDark) Color(0xFF636366) else Color(0xFFAEAEB2)
 
     BoxWithConstraints(
         modifier = Modifier
@@ -980,36 +946,18 @@ private fun SpringSlidingWeekdayStrip(
             label = "weekdayCapsuleSpring"
         )
 
-        // Crystal-clear sliding Liquid Glass capsule (zero dark gray fog!)
-        val capsuleShape = RoundedCornerShape(16.dp)
+        // Soft neutral gray sliding indicator pill (no harsh border)
+        val capsuleShape = RoundedCornerShape(15.dp)
         Box(
             modifier = Modifier
                 .offset(x = pillOffset)
                 .width(cellWidth)
                 .height(stripHeight)
                 .padding(horizontal = 3.dp, vertical = 2.dp)
-                .shadow(
-                    elevation = if (liquidGlassEnabled && !palette.isDark) 4.dp else 0.dp,
-                    shape = capsuleShape,
-                    ambientColor = Color.Black.copy(alpha = 0.08f),
-                    spotColor = Color.Black.copy(alpha = 0.10f)
-                )
                 .clip(capsuleShape)
                 .background(
-                    when {
-                        liquidGlassEnabled && palette.isDark -> Color.White.copy(alpha = 0.14f)
-                        liquidGlassEnabled && !palette.isDark -> Color.White.copy(alpha = 0.68f)
-                        palette.isDark -> Color.White.copy(alpha = 0.12f)
-                        else -> Color.Black.copy(alpha = 0.05f)
-                    }
-                )
-                .border(
-                    BorderStroke(
-                        0.6.dp,
-                        if (palette.isDark) Color.White.copy(alpha = 0.22f)
-                        else Color.White.copy(alpha = 0.92f)
-                    ),
-                    capsuleShape
+                    if (palette.isDark) Color.White.copy(alpha = 0.14f)
+                    else Color.Black.copy(alpha = 0.07f)
                 )
         )
 
@@ -1022,88 +970,43 @@ private fun SpringSlidingWeekdayStrip(
                 val isToday = day == today
                 val hasCourses = remember(day, selectedDate) { hasCourseOn(day) }
 
-                if (liquidGlassEnabled) {
-                    // Pure Liquid Glass mode: NO solid blue circle and NO bottom dots —
-                    // clean weekday + date number highlighted by iOS blue + crystal glass capsule
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxSize()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { onSelectDate(day) },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            text = weekdayChinese(day.dayOfWeek),
-                            color = if (isSelected || isToday) palette.accent else palette.textSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Medium
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = day.dayOfMonth.toString(),
-                            color = when {
-                                isSelected || isToday -> palette.accent
-                                else -> palette.textPrimary
-                            },
-                            fontSize = 15.sp,
-                            fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium
-                        )
-                    }
-                } else {
-                    // Solid mode fallback: crisp iOS circle + dot inside capsule with safe clearance
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxSize()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { onSelectDate(day) }
-                            .padding(top = 6.dp, bottom = 7.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = weekdayChinese(day.dayOfWeek),
-                            color = if (isSelected || isToday) palette.accent else palette.textSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = if (isSelected || isToday) FontWeight.Medium else FontWeight.Normal
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(if (isSelected) palette.accent else Color.Transparent),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = day.dayOfMonth.toString(),
-                                color = when {
-                                    isSelected -> Color.White
-                                    isToday -> palette.accent
-                                    else -> palette.textPrimary
-                                },
-                                fontSize = 13.sp,
-                                fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Normal
-                            )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onSelectDate(day) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = weekdayChinese(day.dayOfWeek),
+                        color = when {
+                            isSelected || isToday -> palette.accent
+                            hasCourses -> palette.textSecondary
+                            else -> emptyDayNumberColor
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Medium
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = day.dayOfMonth.toString(),
+                        color = when {
+                            isSelected -> palette.accent
+                            isToday -> palette.accent
+                            hasCourses -> hasClassNumberColor
+                            else -> emptyDayNumberColor
+                        },
+                        fontSize = 15.sp,
+                        fontWeight = when {
+                            isSelected || isToday -> FontWeight.Bold
+                            hasCourses -> FontWeight.SemiBold
+                            else -> FontWeight.Normal
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(4.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    when {
-                                        !hasCourses -> Color.Transparent
-                                        isSelected -> palette.accent
-                                        else -> palette.textTertiary
-                                    }
-                                )
-                        )
-                    }
+                    )
                 }
             }
         }
@@ -1272,7 +1175,7 @@ private fun IosCourseCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.EditNote,
+                        imageVector = IosIcons.PencilLine,
                         contentDescription = null,
                         tint = palette.accent,
                         modifier = Modifier.size(14.dp)
@@ -1285,134 +1188,6 @@ private fun IosCourseCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DormUtilitySummaryCard(
-    utility: UtilitySnapshot,
-    isRefreshing: Boolean,
-    liquidGlassEnabled: Boolean,
-    onRefresh: () -> Unit
-) {
-    val palette = LocalGlassPalette.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .iosCardSurface(
-                liquidGlassEnabled = liquidGlassEnabled,
-                cornerRadius = 18.dp
-            )
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Bolt,
-                contentDescription = null,
-                tint = palette.accent,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(5.dp))
-            Text(
-                text = utility.roomLabel.ifBlank { "宿舍水电" },
-                color = palette.textPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(
-                onClick = onRefresh,
-                enabled = !isRefreshing,
-                modifier = Modifier.size(26.dp)
-            ) {
-                if (isRefreshing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = palette.accent
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "刷新水电",
-                        tint = palette.accent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        val displayMeters = buildList {
-            addAll(utility.meters.take(3))
-            utility.netFee?.let { nf ->
-                val expireDisplay = if (nf.expireDate.length >= 10) nf.expireDate.substring(5, 10) else nf.leftMoneyText
-                val expireUnit = if (nf.expireDate.length >= 10) "到期" else "元"
-                add(
-                    com.drift.schedule.data.UtilityMeter(
-                        areaName = "",
-                        roomId = "",
-                        eqptId = "netfee",
-                        categoryName = nf.planName,
-                        shortLabel = "校园网",
-                        eqptName = nf.planName,
-                        surplus = if (nf.isExpiringSoon) 0.0 else 99.0,
-                        surplusText = expireDisplay,
-                        unit = expireUnit,
-                        isWater = false
-                    )
-                )
-            }
-        }
-        if (displayMeters.isEmpty()) {
-            Text(
-                text = "轻点右上角刷新即可拉取宿舍水电与校园网费余量",
-                color = palette.textSecondary,
-                fontSize = 12.sp
-            )
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                displayMeters.forEach { meter ->
-                    val isLow = if (meter.eqptId == "netfee") meter.surplus < 5.0 else meter.isLowBalance
-                    val valueColor = when {
-                        isLow -> palette.danger
-                        meter.isWater -> palette.accent
-                        else -> palette.textPrimary
-                    }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (palette.isDark) Color(0x14FFFFFF) else Color(0x08000000))
-                            .padding(horizontal = 8.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = meter.shortLabel,
-                            color = palette.textSecondary,
-                            fontSize = 10.sp,
-                            maxLines = 1
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "${meter.surplusText}${meter.unit}",
-                            color = valueColor,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
                 }
             }
         }
@@ -1675,57 +1450,84 @@ private fun WeekGridScheduleCard(
     val maxSection = remember(dayEvents) {
         maxOf(10, dayEvents.flatten().maxOfOrNull { it.endSection } ?: 10).coerceAtMost(14)
     }
-    val slotHeight = 52.dp
+    val slotHeight = 54.dp
 
-    Box(
+    // Pure Apple Calendar week grid: NO heavy white card wrapper or drop shadow
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .iosCardSurface(
-                liquidGlassEnabled = liquidGlassEnabled,
-                cornerRadius = 18.dp
-            )
-            .padding(horizontal = 8.dp, vertical = 10.dp)
+            .padding(top = 2.dp, bottom = 12.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Column Headers (Period # + Mon..Sun)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Spacer(modifier = Modifier.width(22.dp))
-                weekDays.forEach { day ->
-                    val isToday = day == today
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally
+        // Lightweight Column Headers (Mon..Sun)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Spacer(modifier = Modifier.width(22.dp))
+            weekDays.forEach { day ->
+                val isToday = day == today
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = weekdayChinese(day.dayOfWeek),
+                        color = if (isToday) palette.accent else palette.textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Medium
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(if (isToday) palette.accent else Color.Transparent),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = weekdayChinese(day.dayOfWeek),
-                            color = if (isToday) palette.accent else palette.textPrimary,
+                            text = day.dayOfMonth.toString(),
+                            color = if (isToday) Color.White else palette.textPrimary,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "${day.monthValue}/${day.dayOfMonth}",
-                            color = if (isToday) palette.accent else palette.textTertiary,
-                            fontSize = 9.sp
+                            fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium
                         )
                     }
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(6.dp))
-            HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
-            Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(8.dp))
+        HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
 
-            // Grid Body: Left Period Numbers + 7 Day Columns
-            val totalHeight = slotHeight * maxSection
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(totalHeight)
-            ) {
-                // Period numbers column
+        // Grid Body: 0.5dp hairline horizontal period lines + Apple Calendar course blocks
+        val totalHeight = slotHeight * maxSection
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(totalHeight)
+        ) {
+            // Background 0.5dp hairline period dividers
+            Column(modifier = Modifier.fillMaxSize()) {
+                for (p in 1..maxSection) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(slotHeight)
+                    ) {
+                        if (p > 1) {
+                            HorizontalDivider(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 22.dp),
+                                thickness = 0.5.dp,
+                                color = palette.separator.copy(alpha = 0.55f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                // Left period numbers column
                 Column(
                     modifier = Modifier
                         .width(22.dp)
@@ -1762,25 +1564,39 @@ private fun WeekGridScheduleCard(
                             val blockHeight = slotHeight * span
 
                             val accent = CoursePalette.accentColor(event.title, colorTheme, palette.isDark)
-                            val fill = CoursePalette.cardTintColor(event.title, colorTheme, palette.isDark)
-                            val shape = RoundedCornerShape(9.dp)
+                            val fill = accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f)
+                            val titleTextColor = if (palette.isDark) {
+                                lerp(accent, Color.White, 0.52f)
+                            } else {
+                                lerp(accent, Color.Black, 0.38f)
+                            }
+                            val roomTextColor = titleTextColor.copy(alpha = 0.78f)
+                            val shape = RoundedCornerShape(8.dp)
 
-                            Box(
+                            // Apple Calendar block: NO outer border, 3dp rounded left accent bar + soft same-hue fill
+                            Row(
                                 modifier = Modifier
                                     .offset(y = topOffset)
                                     .fillMaxWidth()
                                     .height(blockHeight)
-                                    .padding(horizontal = 2.dp, vertical = 2.dp)
+                                    .padding(horizontal = 1.5.dp, vertical = 1.5.dp)
                                     .clip(shape)
                                     .background(fill)
-                                    .border(BorderStroke(0.6.dp, accent.copy(alpha = 0.45f)), shape)
                                     .clickable { onCourseClick(event) }
-                                    .padding(horizontal = 3.dp, vertical = 4.dp)
+                                    .padding(start = 2.dp, end = 3.dp, top = 3.dp, bottom = 3.dp)
                             ) {
-                                Column {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(accent)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = event.title,
-                                        color = palette.textPrimary,
+                                        color = titleTextColor,
                                         fontSize = 10.sp,
                                         lineHeight = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -1791,7 +1607,7 @@ private fun WeekGridScheduleCard(
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
                                             text = event.room,
-                                            color = palette.textSecondary,
+                                            color = roomTextColor,
                                             fontSize = 8.sp,
                                             lineHeight = 10.sp,
                                             maxLines = 2,
