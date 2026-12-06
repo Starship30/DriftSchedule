@@ -34,9 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -60,7 +58,6 @@ fun LifeScreen(
 ) {
     val palette = LocalGlassPalette.current
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val utility = state.utility
 
     val lightMeter = utility.meters.firstOrNull { !it.isWater && !it.shortLabel.contains("空调") }
@@ -300,18 +297,15 @@ fun LifeScreen(
                     LifeDetailRow(label = "上次更新时间", value = updatedLabel)
                 }
 
-                // Quick Action: Copy Dorm Info & Launch WeChat (校园e码通)
+                // Quick Action: Launch WeChat (校园e码通)
                 Button(
                     onClick = {
-                        val copyInfo = utility.roomLabel.ifBlank { "宿舍水电" }
-                        clipboard.setText(AnnotatedString(copyInfo))
                         val launchIntent = context.packageManager.getLaunchIntentForPackage("com.tencent.mm")
                         if (launchIntent != null) {
-                            viewModel.postToast("已复制宿舍信息，请在微信下拉打开校园e码通")
                             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             runCatching { context.startActivity(launchIntent) }
                         } else {
-                            viewModel.postToast("已复制宿舍信息，未检测到微信客户端")
+                            viewModel.postToast("未检测到微信客户端")
                         }
                     },
                     shape = RoundedCornerShape(14.dp),
