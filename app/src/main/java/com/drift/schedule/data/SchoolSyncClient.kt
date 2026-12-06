@@ -529,8 +529,11 @@ class SchoolSyncClient(
         var currentUrl = "$WEBVPN_API/super/app/index?$query"
         var lastCode = 0
         var lastDetail = ""
+        var hop = 0
+        var keepGoing = true
+        var triedCasLoginEntry = false
 
-        for (hop in 0 until 6) {
+        while (hop < 10 && keepGoing) {
             SyncDiagnosticLog.log("WebVPN", "hop=$hop GET ${SyncDiagnosticLog.sanitizeUrl(currentUrl)}")
             val reqBuilder = Request.Builder()
                 .url(currentUrl)
@@ -565,30 +568,40 @@ class SchoolSyncClient(
                     "hop=$hop -> HTTP $lastCode cookies=[${SyncDiagnosticLog.cookieNamesOnly(setCookies)}] loc=${SyncDiagnosticLog.sanitizeUrl(location)}$bodyHint"
                 )
                 rememberWebVpnCookies(setCookies)
-                if (credentialStore.hasWebVpnSession()) {
-                    SyncDiagnosticLog.log("WebVPN", "ticket acquired on hop=$hop")
+                val nextResolved = if (lastCode in 300..399 && location.isNotEmpty()) {
+                    response.request.url.resolve(location)?.toString() ?: location
+                } else {
+                    ""
+                }
+                val redirectingToAuth = nextResolved.isNotEmpty() &&
+                    (nextResolved.startsWith(AUTH) || isLoginRedirect(nextResolved))
+                val authenticatedOnWebVpn = credentialStore.hasWebVpnSession() && (
+                    (lastCode == 200 && currentUrl.startsWith(WEBVPN_HOST) && !isLoginRedirect(currentUrl)) ||
+                        (lastCode in 300..399 && !redirectingToAuth && nextResolved.startsWith(WEBVPN_HOST) &&
+                            (nextResolved.contains("/https/") || nextResolved.contains("/app-web/") || nextResolved == "$WEBVPN_HOST/"))
+                    )
+                if (authenticatedOnWebVpn) {
+                    SyncDiagnosticLog.log("WebVPN", "ticket authenticated on hop=$hop")
                     return
                 }
                 lastDetail = extractServerMessage(body, location.take(80))
-                if (lastCode in 300..399 && location.isNotEmpty()) {
-                    var nextUrl = when {
-                        location.startsWith("http://") || location.startsWith("https://") -> location
-                        location.startsWith("/") -> {
-                            val origin = if (currentUrl.startsWith(AUTH)) AUTH else WEBVPN_HOST
-                            "$origin$location"
-                        }
-                        else -> location
-                    }
+                if (lastCode in 300..399 && nextResolved.isNotEmpty()) {
+                    var nextUrl = nextResolved
                     // If WebVPN redirects to CAS login, inject idToken for seamless SSO ticket exchange
                     if (nextUrl.startsWith("$AUTH/cas/login") && !nextUrl.contains("idToken=")) {
                         val sep = if (nextUrl.contains("?")) "&" else "?"
                         nextUrl = "$nextUrl${sep}idToken=${URLEncoder.encode(idToken, "UTF-8")}"
                     }
                     currentUrl = nextUrl
+                } else if (!triedCasLoginEntry) {
+                    // Some WebVPN portals serve a 200 login page at /login and only trigger CAS SSO via /login?cas_login=true
+                    triedCasLoginEntry = true
+                    currentUrl = "$WEBVPN_HOST/login?cas_login=true"
                 } else {
-                    return@use
+                    keepGoing = false
                 }
             }
+            hop++
         }
 
         if (!credentialStore.hasWebVpnSession()) {
@@ -830,7 +843,7 @@ class SchoolSyncClient(
                             return@use
                         }
                     }
-                    if (!isAsset && isAuthEndpoint && isLoginRedirect(location)) {
+                    if (!isAsset && isAuthEndpoint && !(!isWebVpnHost && location.startsWith("$WEBVPN_HOST/")) && isLoginRedirect(location)) {
                         throw SyncException("auth", prefixStage(stageLabel, "登录态已失效，需重新验证。"))
                     }
                     throw SyncException("redirect", prefixStage(stageLabel, "学校接口返回了跳转（HTTP $status），已中止发送凭证。"))
@@ -1038,8 +1051,10 @@ class SchoolSyncClient(
 
     private fun isLoginRedirect(location: String): Boolean {
         val lower = location.lowercase()
-        return lower.contains("/login") || lower.contains("/cas/login") ||
-            lower.contains("/token/login") || lower.contains("/authserver/login")
+        return lower.contains("/cas/login") ||
+            lower.contains("/token/login") ||
+            lower.contains("/authserver/login") ||
+            Regex("""/login(?:[/?#]|$)""").containsMatchIn(lower)
     }
 
     private fun extractNames(arr: JSONArray?): List<String> {
