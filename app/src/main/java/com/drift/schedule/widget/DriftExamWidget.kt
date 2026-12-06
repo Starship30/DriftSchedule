@@ -205,7 +205,7 @@ private fun DriftExamWidgetContent(
                     style = TextStyle(
                         color = IosWidgetColors.primary,
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Bold
                     ),
                     maxLines = 1
                 )
