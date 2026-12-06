@@ -47,8 +47,8 @@ class UtilitySyncClient(
             val zhnyResult = runCatching {
                 if (userNumber.isBlank()) throw IllegalStateException("无法解析学号")
                 fetchZhnyUtility(idToken, userNumber)
-            }.onSuccess { (room, meters) ->
-                SyncDiagnosticLog.log("ZHNY", "ok meters=${meters.size} hasRoom=${room.isNotBlank()}")
+            }.onSuccess { res ->
+                SyncDiagnosticLog.log("ZHNY", "ok meters=${res.meters.size} rooms=${res.availableRooms.size} hasRoom=${res.roomLabel.isNotBlank()}")
             }.onFailure { err ->
                 zhnyError = err
                 SyncDiagnosticLog.log("ZHNY", "ERR ${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}")
@@ -69,9 +69,10 @@ class UtilitySyncClient(
             }
 
             val snapshot = UtilitySnapshot(
-                roomLabel = zhnyResult?.first?.ifBlank { existing.roomLabel } ?: existing.roomLabel,
-                meters = zhnyResult?.second ?: existing.meters,
+                roomLabel = zhnyResult?.roomLabel?.ifBlank { existing.roomLabel } ?: existing.roomLabel,
+                meters = zhnyResult?.meters ?: existing.meters,
                 netFee = netFeeResult ?: existing.netFee,
+                availableRooms = zhnyResult?.availableRooms?.takeIf { it.isNotEmpty() } ?: existing.availableRooms,
                 updatedAtMillis = System.currentTimeMillis()
             )
             utilityRepository.save(snapshot)
@@ -86,7 +87,13 @@ class UtilitySyncClient(
         }
     }
 
-    private fun fetchZhnyUtility(idToken: String, userNumber: String): Pair<String, List<UtilityMeter>> {
+    private data class ZhnyFetchResult(
+        val roomLabel: String,
+        val meters: List<UtilityMeter>,
+        val availableRooms: List<DormRoomOption>
+    )
+
+    private fun fetchZhnyUtility(idToken: String, userNumber: String): ZhnyFetchResult {
         val (scaToken, useWebVpn) = exchangeScaToken(idToken)
 
         val roomsBody = JSONObject().apply {
@@ -104,21 +111,37 @@ class UtilitySyncClient(
             throw IllegalStateException(roomsJson.optString("errmsg", "获取绑定宿舍信息失败"))
         }
         val roomsArr = roomsJson.optJSONArray("data") ?: JSONArray()
-        val roomIds = mutableListOf<String>()
+        val discoveredRooms = linkedMapOf<String, String>()
         var primaryRoomName = ""
         for (i in 0 until roomsArr.length()) {
             val item = roomsArr.optJSONObject(i) ?: continue
-            val rid = item.opt("room_id")?.toString().orEmpty().trim()
-            if (rid.isNotEmpty() && rid != "null") roomIds.add(rid)
-            val rname = item.optString("room_name", "").trim()
+            val rid = (item.opt("room_id") ?: item.opt("roomId"))?.toString().orEmpty().trim()
+            val area = item.optString("area_name", "")
+                .ifBlank { item.optString("areaName", "") }
+                .ifBlank { item.optString("building_name", "") }
+                .trim()
+            val rname = item.optString("room_name", "")
+                .ifBlank { item.optString("roomName", "") }
+                .ifBlank { item.optString("dorm_name", "") }
+                .trim()
+            val fullLabel = listOf(area, rname).filter { it.isNotBlank() }.joinToString(" · ")
+            if (rid.isNotEmpty() && rid != "null") {
+                discoveredRooms[rid] = fullLabel.ifBlank { "宿舍 $rid" }
+            }
             if (primaryRoomName.isBlank() && rname.isNotBlank()) primaryRoomName = rname
         }
-        if (roomIds.isEmpty()) {
-            throw IllegalStateException("当前账号未绑定宿舍水电表。")
+        val savedRoomId = utilityRepository.selectedDormRoomId
+        val queryRoomIds = when {
+            savedRoomId.isNotBlank() && (discoveredRooms.isEmpty() || discoveredRooms.containsKey(savedRoomId)) -> listOf(savedRoomId)
+            discoveredRooms.isNotEmpty() -> discoveredRooms.keys.toList()
+            else -> emptyList()
+        }
+        if (queryRoomIds.isEmpty()) {
+            throw IllegalStateException("当前账号未绑定宿舍水电表，可在生活页手动设置宿舍。")
         }
 
         val balBody = JSONObject().apply {
-            put("roomId", roomIds.joinToString(","))
+            put("roomId", queryRoomIds.joinToString(","))
             put("state", 1)
         }.toString()
         val balRaw = postZhnyJson(
@@ -185,7 +208,18 @@ class UtilitySyncClient(
                 append(primaryRoomName)
             }
         }
-        return roomLabel.ifBlank { "宿舍水电" } to sortedMeters
+        for (m in sortedMeters) {
+            if (m.roomId.isNotBlank() && !discoveredRooms.containsKey(m.roomId)) {
+                discoveredRooms[m.roomId] = listOf(m.areaName, primaryRoomName).filter { it.isNotBlank() }.joinToString(" · ")
+                    .ifBlank { "宿舍 ${m.roomId}" }
+            }
+        }
+        val options = discoveredRooms.map { (id, lbl) -> DormRoomOption(roomId = id, label = lbl) }
+        return ZhnyFetchResult(
+            roomLabel = roomLabel.ifBlank { options.firstOrNull()?.label ?: "宿舍水电" },
+            meters = sortedMeters,
+            availableRooms = options
+        )
     }
 
     private fun fetchDrcomNetFee(idToken: String): NetFeeInfo {

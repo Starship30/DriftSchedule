@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -26,9 +28,15 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,6 +67,10 @@ fun LifeScreen(
     val palette = LocalGlassPalette.current
     val context = LocalContext.current
     val utility = state.utility
+    var showDormPickerDialog by remember { mutableStateOf(false) }
+    val effectiveDormLabel = state.customDormLabel
+        .ifBlank { utility.roomLabel }
+        .ifBlank { "点击选择宿舍" }
 
     val lightMeter = utility.meters.firstOrNull { !it.isWater && !it.shortLabel.contains("空调") }
     val acMeter = utility.meters.firstOrNull { !it.isWater && it.shortLabel.contains("空调") }
@@ -119,13 +131,29 @@ fun LifeScreen(
                         letterSpacing = (-0.6).sp
                     )
                     Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = utility.roomLabel.ifBlank { "宿舍水电与校园网" },
-                        color = palette.textSecondary,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showDormPickerDialog = true }
+                            .padding(end = 6.dp, top = 1.dp, bottom = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = effectiveDormLabel,
+                            color = palette.textSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (state.customDormLabel.isNotBlank() || utility.roomLabel.isNotBlank()) "切换" else "选择",
+                            color = palette.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
                 IconButton(
                     onClick = { viewModel.refreshUtilityBalances(silent = false) },
@@ -332,6 +360,121 @@ fun LifeScreen(
                 }
             }
         }
+    }
+
+    if (showDormPickerDialog) {
+        var dormInput by remember(state.customDormLabel, utility.roomLabel) {
+            mutableStateOf(state.customDormLabel.ifBlank { utility.roomLabel })
+        }
+        AlertDialog(
+            onDismissRequest = { showDormPickerDialog = false },
+            containerColor = palette.solidCard,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = {
+                Text(
+                    text = "选择宿舍",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (utility.availableRooms.isNotEmpty()) {
+                        Text(
+                            text = "已同步到的宿舍（点击直接选用）",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(BorderStroke(0.5.dp, palette.separator), RoundedCornerShape(12.dp))
+                        ) {
+                            utility.availableRooms.forEachIndexed { idx, room ->
+                                val isSelected = state.selectedDormRoomId == room.roomId ||
+                                    (state.selectedDormRoomId.isBlank() && state.customDormLabel == room.label)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            viewModel.saveDormSelection(room.label, room.roomId)
+                                            showDormPickerDialog = false
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = room.label,
+                                        color = palette.textPrimary,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isSelected) {
+                                        Text(
+                                            text = "当前",
+                                            color = palette.accent,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                                if (idx < utility.availableRooms.lastIndex) {
+                                    HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "手动填写你的宿舍楼栋与房号，保存后将长期记住。",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary
+                        )
+                    }
+                    OutlinedTextField(
+                        value = dormInput,
+                        onValueChange = { dormInput = it },
+                        singleLine = true,
+                        label = { Text("宿舍名称") },
+                        placeholder = { Text("例如 东区 5 栋 302") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.saveDormSelection(dormInput, state.selectedDormRoomId)
+                        showDormPickerDialog = false
+                    },
+                    enabled = dormInput.trim().isNotEmpty()
+                ) {
+                    Text(
+                        text = "保存",
+                        color = if (dormInput.trim().isNotEmpty()) palette.accent else palette.textTertiary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (state.customDormLabel.isNotBlank() || state.selectedDormRoomId.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                viewModel.clearDormSelection()
+                                showDormPickerDialog = false
+                            }
+                        ) {
+                            Text("恢复自动", color = palette.accent)
+                        }
+                    }
+                    TextButton(onClick = { showDormPickerDialog = false }) {
+                        Text("取消", color = palette.textSecondary)
+                    }
+                }
+            }
+        )
     }
 }
 

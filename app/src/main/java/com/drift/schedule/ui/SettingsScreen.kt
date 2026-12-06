@@ -151,11 +151,13 @@ fun SettingsScreen(
         }
     }
 
+    var pendingAvatarCropUri by remember { mutableStateOf<Uri?>(null) }
+
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            viewModel.setAccountAvatarUri(uri)
+            pendingAvatarCropUri = uri
         }
     }
 
@@ -273,6 +275,17 @@ fun SettingsScreen(
     }
 
     // Unified Import & Subscription Bottom Sheet (3 clean options)
+    if (pendingAvatarCropUri != null) {
+        AvatarCropDialog(
+            uri = pendingAvatarCropUri!!,
+            onDismiss = { pendingAvatarCropUri = null },
+            onConfirm = { croppedBitmap ->
+                pendingAvatarCropUri = null
+                viewModel.saveAccountAvatarBitmap(croppedBitmap)
+            }
+        )
+    }
+
     if (showImportSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var showRemoteInput by remember { mutableStateOf(state.remoteJsonUrl.isNotBlank()) }

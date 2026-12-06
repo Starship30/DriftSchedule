@@ -50,6 +50,8 @@ data class ScheduleUiState(
     val isRefreshingUtility: Boolean = false,
     val utilityLowAlertEnabled: Boolean = true,
     val utilityLowThreshold: Float = 10f,
+    val customDormLabel: String = "",
+    val selectedDormRoomId: String = "",
     val selectedDate: LocalDate = LocalDate.now(),
     val credentials: AccountCredentials,
     val remoteJsonUrl: String = "",
@@ -102,6 +104,8 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             utility = utilityRepository.load(),
             utilityLowAlertEnabled = appPreferences.utilityLowAlertEnabled,
             utilityLowThreshold = appPreferences.utilityLowThreshold,
+            customDormLabel = appPreferences.customDormLabel,
+            selectedDormRoomId = appPreferences.selectedDormRoomId,
             selectedDate = LocalDate.now(),
             credentials = credentialStore.getCredentials(),
             remoteJsonUrl = appPreferences.remoteJsonUrl,
@@ -146,26 +150,15 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun setAccountAvatarUri(uri: Uri) {
+    fun saveAccountAvatarBitmap(bitmap: Bitmap) {
         viewModelScope.launch {
             val savedTs = withContext(Dispatchers.IO) {
                 runCatching {
-                    val app = getApplication<Application>()
-                    val raw = app.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream)
-                    } ?: error("无法读取所选图片")
-                    val size = minOf(raw.width, raw.height)
-                    val x = (raw.width - size) / 2
-                    val y = (raw.height - size) / 2
-                    val cropped = Bitmap.createBitmap(raw, x, y, size, size)
-                    val scaled = Bitmap.createScaledBitmap(cropped, 256, 256, true)
-                    if (cropped !== raw) cropped.recycle()
-                    if (scaled !== raw) raw.recycle()
-                    val outFile = File(app.filesDir, ACCOUNT_AVATAR_FILE)
+                    val outFile = File(getApplication<Application>().filesDir, ACCOUNT_AVATAR_FILE)
                     FileOutputStream(outFile).use { out ->
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
                     }
-                    scaled.recycle()
+                    bitmap.recycle()
                     System.currentTimeMillis()
                 }
             }
@@ -178,10 +171,40 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                 }
             }.onFailure { err ->
                 _uiState.update {
-                    it.copy(snackbarMessage = "设置头像失败：${err.message ?: "请换一张图片重试"}")
+                    it.copy(snackbarMessage = "保存头像失败：${err.message ?: "请重试"}")
                 }
             }
         }
+    }
+
+    fun saveDormSelection(label: String, roomId: String = "") {
+        val cleanLabel = label.trim()
+        val cleanRoomId = roomId.trim()
+        appPreferences.customDormLabel = cleanLabel
+        appPreferences.selectedDormRoomId = cleanRoomId
+        _uiState.update {
+            it.copy(
+                customDormLabel = cleanLabel,
+                selectedDormRoomId = cleanRoomId,
+                snackbarMessage = if (cleanLabel.isNotBlank()) "已保存宿舍：$cleanLabel" else "已更新宿舍设置"
+            )
+        }
+        if (cleanRoomId.isNotBlank()) {
+            refreshUtilityBalances(silent = true)
+        }
+    }
+
+    fun clearDormSelection() {
+        appPreferences.customDormLabel = ""
+        appPreferences.selectedDormRoomId = ""
+        _uiState.update {
+            it.copy(
+                customDormLabel = "",
+                selectedDormRoomId = "",
+                snackbarMessage = "已恢复自动识别宿舍"
+            )
+        }
+        refreshUtilityBalances(silent = true)
     }
 
     fun clearAccountAvatar() {

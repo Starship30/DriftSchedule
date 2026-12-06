@@ -10,6 +10,11 @@ data class UtilityUsageStats(
     val estimatedDays: Int
 )
 
+data class DormRoomOption(
+    val roomId: String,
+    val label: String
+)
+
 data class UtilityMeter(
     val areaName: String,
     val roomId: String,
@@ -75,6 +80,7 @@ data class UtilitySnapshot(
     val meters: List<UtilityMeter> = emptyList(),
     val netFee: NetFeeInfo? = null,
     val usageStats: Map<String, UtilityUsageStats> = emptyMap(),
+    val availableRooms: List<DormRoomOption> = emptyList(),
     val updatedAtMillis: Long = 0L
 ) {
     val hasData: Boolean get() = meters.isNotEmpty() || netFee != null
@@ -106,6 +112,15 @@ class UtilityRepository(context: Context) {
 
     private val cacheFile = File(context.applicationContext.filesDir, CACHE_FILE_NAME)
     private val historyFile = File(context.applicationContext.filesDir, HISTORY_FILE_NAME)
+    private val appPrefs = AppPreferences(context.applicationContext)
+
+    var selectedDormRoomId: String
+        get() = appPrefs.selectedDormRoomId
+        set(value) { appPrefs.selectedDormRoomId = value }
+
+    var customDormLabel: String
+        get() = appPrefs.customDormLabel
+        set(value) { appPrefs.customDormLabel = value }
 
     fun load(): UtilitySnapshot {
         if (!cacheFile.exists()) return UtilitySnapshot()
@@ -149,12 +164,24 @@ class UtilityRepository(context: Context) {
             } else {
                 null
             }
+            val roomsArr = root.optJSONArray("availableRooms") ?: JSONArray()
+            val availableRooms = buildList {
+                for (i in 0 until roomsArr.length()) {
+                    val ro = roomsArr.optJSONObject(i) ?: continue
+                    val rid = ro.optString("roomId", "").trim()
+                    val lbl = ro.optString("label", "").trim()
+                    if (rid.isNotEmpty() || lbl.isNotEmpty()) {
+                        add(DormRoomOption(roomId = rid, label = lbl.ifBlank { rid }))
+                    }
+                }
+            }
             val statsMap = computeAllUsageStats(meters)
             UtilitySnapshot(
                 roomLabel = roomLabel,
                 meters = meters,
                 netFee = netFee,
                 usageStats = statsMap,
+                availableRooms = availableRooms,
                 updatedAtMillis = updatedAt
             )
         }.getOrDefault(UtilitySnapshot())
@@ -181,10 +208,20 @@ class UtilityRepository(context: Context) {
                     }
                 )
             }
+            val roomsJsonArr = JSONArray()
+            for (r in enriched.availableRooms) {
+                roomsJsonArr.put(
+                    JSONObject().apply {
+                        put("roomId", r.roomId)
+                        put("label", r.label)
+                    }
+                )
+            }
             val root = JSONObject().apply {
                 put("roomLabel", enriched.roomLabel)
                 put("updatedAtMillis", enriched.updatedAtMillis)
                 put("meters", arr)
+                put("availableRooms", roomsJsonArr)
                 enriched.netFee?.let { nf ->
                     put(
                         "netFee",

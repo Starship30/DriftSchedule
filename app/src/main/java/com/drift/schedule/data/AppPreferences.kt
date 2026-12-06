@@ -108,6 +108,14 @@ class AppPreferences(context: Context) {
         get() = prefs.getLong(KEY_LAST_UTILITY_ALERT_MILLIS, 0L)
         set(value) = prefs.edit().putLong(KEY_LAST_UTILITY_ALERT_MILLIS, value).apply()
 
+    var customDormLabel: String
+        get() = prefs.getString(KEY_CUSTOM_DORM_LABEL, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_CUSTOM_DORM_LABEL, value.trim()).apply()
+
+    var selectedDormRoomId: String
+        get() = prefs.getString(KEY_SELECTED_DORM_ROOM_ID, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_SELECTED_DORM_ROOM_ID, value.trim()).apply()
+
     fun clearSyncOverride() {
         prefs.edit()
             .remove(KEY_MANUAL_START_OVERRIDE)
@@ -137,5 +145,7 @@ class AppPreferences(context: Context) {
         private const val KEY_UTILITY_LOW_ALERT_ENABLED = "utility_low_alert_enabled"
         private const val KEY_UTILITY_LOW_THRESHOLD = "utility_low_threshold"
         private const val KEY_LAST_UTILITY_ALERT_MILLIS = "last_utility_alert_millis"
+        private const val KEY_CUSTOM_DORM_LABEL = "custom_dorm_label"
+        private const val KEY_SELECTED_DORM_ROOM_ID = "selected_dorm_room_id"
     }
 }
