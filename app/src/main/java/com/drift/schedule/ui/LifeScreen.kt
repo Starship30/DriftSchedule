@@ -1,5 +1,6 @@
 package com.drift.schedule.ui
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,6 +19,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -31,11 +34,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.drift.schedule.data.UtilityMeter
+import com.drift.schedule.data.UtilityUsageStats
 import com.drift.schedule.ui.theme.IosIcons
 import com.drift.schedule.ui.theme.LocalGlassPalette
 import com.drift.schedule.ui.theme.iosCardSurface
@@ -51,13 +59,32 @@ fun LifeScreen(
     bottomContentPadding: Dp
 ) {
     val palette = LocalGlassPalette.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val utility = state.utility
-    val threshold = state.utilityLowThreshold.toDouble()
 
     val lightMeter = utility.meters.firstOrNull { !it.isWater && !it.shortLabel.contains("空调") }
     val acMeter = utility.meters.firstOrNull { !it.isWater && it.shortLabel.contains("空调") }
     val waterMeter = utility.meters.firstOrNull { it.isWater }
     val netFee = utility.netFee
+
+    val orangeWarn = if (palette.isDark) Color(0xFFFF9F0A) else Color(0xFFFF9500)
+    val redWarn = palette.danger
+
+    fun meterWarningColor(meter: UtilityMeter?): Color? {
+        if (meter == null) return null
+        return when {
+            meter.isCriticalBalance -> redWarn
+            meter.isLowBalance -> orangeWarn
+            else -> null
+        }
+    }
+
+    fun formatUsageSubtitle(meter: UtilityMeter?, stats: UtilityUsageStats?): String {
+        if (meter == null) return "未绑定表具"
+        if (stats == null) return "记录中…"
+        return "日均 ${String.format("%.1f", stats.dailyAvg)} ${meter.unit} · 约可用 ${stats.estimatedDays} 天"
+    }
 
     PullToRefreshBox(
         isRefreshing = state.isRefreshingUtility,
@@ -74,8 +101,8 @@ fun LifeScreen(
                 .padding(
                     start = 16.dp,
                     end = 16.dp,
-                    top = 12.dp,
-                    bottom = bottomContentPadding + 24.dp
+                    top = 20.dp,
+                    bottom = bottomContentPadding + 14.dp
                 ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -90,7 +117,7 @@ fun LifeScreen(
                     Text(
                         text = "生活",
                         color = palette.textPrimary,
-                        fontSize = 32.sp,
+                        fontSize = 30.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.6).sp
                     )
@@ -117,7 +144,7 @@ fun LifeScreen(
                             imageVector = IosIcons.ArrowClockwise,
                             contentDescription = "刷新水电网费",
                             tint = palette.accent,
-                            modifier = Modifier.size(21.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -154,30 +181,33 @@ fun LifeScreen(
                     }
                 }
             } else {
-                // 2x2 iOS Utility Grid
+                // 2x2 iOS Utility Grid with daily average & estimated days remaining
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    val lightStats = lightMeter?.let { utility.usageStats[it.historyKey] }
                     LifeMetricCard(
                         icon = IosIcons.Bolt,
                         iconBg = Color(0xFFFF9500),
                         title = lightMeter?.shortLabel ?: "照明插座",
                         value = lightMeter?.surplusText ?: "--",
                         unit = lightMeter?.unit ?: "度",
-                        subtitle = if (lightMeter != null && lightMeter.surplus < threshold) "余额偏低，建议充值" else "宿舍照明与插座",
-                        isWarning = lightMeter != null && lightMeter.surplus < threshold,
+                        subtitle = formatUsageSubtitle(lightMeter, lightStats),
+                        warningColor = meterWarningColor(lightMeter),
                         liquidGlassEnabled = state.liquidGlassEnabled,
                         modifier = Modifier.weight(1f)
                     )
+
+                    val acStats = acMeter?.let { utility.usageStats[it.historyKey] }
                     LifeMetricCard(
                         icon = IosIcons.Bolt,
                         iconBg = Color(0xFF34C759),
                         title = acMeter?.shortLabel ?: "空调电费",
                         value = acMeter?.surplusText ?: "--",
                         unit = acMeter?.unit ?: "度",
-                        subtitle = if (acMeter != null && acMeter.surplus < threshold) "余额偏低，建议充值" else "宿舍空调末端",
-                        isWarning = acMeter != null && acMeter.surplus < threshold,
+                        subtitle = formatUsageSubtitle(acMeter, acStats),
+                        warningColor = meterWarningColor(acMeter),
                         liquidGlassEnabled = state.liquidGlassEnabled,
                         modifier = Modifier.weight(1f)
                     )
@@ -187,14 +217,15 @@ fun LifeScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    val waterStats = waterMeter?.let { utility.usageStats[it.historyKey] }
                     LifeMetricCard(
                         icon = IosIcons.WaterDrop,
                         iconBg = Color(0xFF007AFF),
                         title = waterMeter?.shortLabel ?: "生活用水",
                         value = waterMeter?.surplusText ?: "--",
                         unit = waterMeter?.unit ?: "吨",
-                        subtitle = if (waterMeter != null && waterMeter.surplus < threshold) "余量偏低，建议充值" else "宿舍生活水表",
-                        isWarning = waterMeter != null && waterMeter.surplus < threshold,
+                        subtitle = formatUsageSubtitle(waterMeter, waterStats),
+                        warningColor = meterWarningColor(waterMeter),
                         liquidGlassEnabled = state.liquidGlassEnabled,
                         modifier = Modifier.weight(1f)
                     )
@@ -212,6 +243,11 @@ fun LifeScreen(
                         daysLeft != null -> "已到期 · ${netFee.planName}"
                         else -> netFee.planName
                     }
+                    val netWarnColor = when {
+                        daysLeft != null && daysLeft <= 1L -> redWarn
+                        daysLeft != null && daysLeft <= 3L -> orangeWarn
+                        else -> null
+                    }
                     LifeMetricCard(
                         icon = IosIcons.Wifi,
                         iconBg = Color(0xFF5856D6),
@@ -219,7 +255,7 @@ fun LifeScreen(
                         value = netValue,
                         unit = netUnit,
                         subtitle = netSub,
-                        isWarning = netFee?.isExpiringSoon == true,
+                        warningColor = netWarnColor,
                         liquidGlassEnabled = state.liquidGlassEnabled,
                         modifier = Modifier.weight(1f)
                     )
@@ -263,6 +299,42 @@ fun LifeScreen(
                     }
                     LifeDetailRow(label = "上次更新时间", value = updatedLabel)
                 }
+
+                // Quick Action: Copy Dorm Info & Launch WeChat (校园e码通)
+                Button(
+                    onClick = {
+                        val copyInfo = utility.roomLabel.ifBlank { "宿舍水电" }
+                        clipboard.setText(AnnotatedString(copyInfo))
+                        val launchIntent = context.packageManager.getLaunchIntentForPackage("com.tencent.mm")
+                        if (launchIntent != null) {
+                            viewModel.postToast("已复制宿舍信息，请在微信下拉打开校园e码通")
+                            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { context.startActivity(launchIntent) }
+                        } else {
+                            viewModel.postToast("已复制宿舍信息，未检测到微信客户端")
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.accent,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Icon(
+                        imageVector = IosIcons.Paperplane,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "前往微信充值（校园e码通）",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
     }
@@ -276,7 +348,7 @@ private fun LifeMetricCard(
     value: String,
     unit: String,
     subtitle: String,
-    isWarning: Boolean,
+    warningColor: Color?,
     liquidGlassEnabled: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -294,7 +366,7 @@ private fun LifeMetricCard(
                 modifier = Modifier
                     .size(28.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (isWarning) palette.danger else iconBg),
+                    .background(warningColor ?: iconBg),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -320,7 +392,7 @@ private fun LifeMetricCard(
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
                 text = value,
-                color = if (isWarning) palette.danger else palette.textPrimary,
+                color = warningColor ?: palette.textPrimary,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.5).sp,
@@ -341,7 +413,7 @@ private fun LifeMetricCard(
 
         Text(
             text = subtitle,
-            color = if (isWarning) palette.danger else palette.textTertiary,
+            color = warningColor ?: palette.textTertiary,
             fontSize = 11.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis

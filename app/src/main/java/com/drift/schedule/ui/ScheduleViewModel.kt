@@ -134,6 +134,10 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(snackbarMessage = null) }
     }
 
+    fun postToast(message: String) {
+        _uiState.update { it.copy(snackbarMessage = message) }
+    }
+
     fun setLiquidGlassEnabled(enabled: Boolean) {
         appPreferences.liquidGlassEnabled = enabled
         _uiState.update { it.copy(liquidGlassEnabled = enabled) }

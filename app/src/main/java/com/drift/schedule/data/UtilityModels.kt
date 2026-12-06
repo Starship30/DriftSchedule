@@ -5,6 +5,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+data class UtilityUsageStats(
+    val dailyAvg: Double,
+    val estimatedDays: Int
+)
+
 data class UtilityMeter(
     val areaName: String,
     val roomId: String,
@@ -17,11 +22,21 @@ data class UtilityMeter(
     val unit: String,
     val isWater: Boolean
 ) {
+    val historyKey: String
+        get() = eqptId.ifBlank { shortLabel }
+
     val isLowBalance: Boolean
-        get() = surplus < LOW_BALANCE_THRESHOLD
+        get() = if (isWater) surplus < LOW_WATER_THRESHOLD else surplus < LOW_ELEC_THRESHOLD
+
+    val isCriticalBalance: Boolean
+        get() = if (isWater) surplus < CRITICAL_WATER_THRESHOLD else surplus < CRITICAL_ELEC_THRESHOLD
 
     companion object {
         const val LOW_BALANCE_THRESHOLD = 10.0
+        const val LOW_ELEC_THRESHOLD = 15.0
+        const val CRITICAL_ELEC_THRESHOLD = 8.0
+        const val LOW_WATER_THRESHOLD = 3.0
+        const val CRITICAL_WATER_THRESHOLD = 1.5
     }
 }
 
@@ -59,12 +74,16 @@ data class UtilitySnapshot(
     val roomLabel: String = "",
     val meters: List<UtilityMeter> = emptyList(),
     val netFee: NetFeeInfo? = null,
+    val usageStats: Map<String, UtilityUsageStats> = emptyMap(),
     val updatedAtMillis: Long = 0L
 ) {
     val hasData: Boolean get() = meters.isNotEmpty() || netFee != null
 
     fun lowBalanceCount(threshold: Double = UtilityMeter.LOW_BALANCE_THRESHOLD): Int {
-        val meterLow = meters.count { it.surplus < threshold }
+        val meterLow = meters.count { m ->
+            if (m.isWater) m.surplus < minOf(threshold, UtilityMeter.LOW_WATER_THRESHOLD)
+            else m.surplus < maxOf(threshold, UtilityMeter.LOW_ELEC_THRESHOLD)
+        }
         val netLow = if (netFee?.isExpiringSoon == true) 1 else 0
         return meterLow + netLow
     }
@@ -86,6 +105,7 @@ data class UtilitySnapshot(
 class UtilityRepository(context: Context) {
 
     private val cacheFile = File(context.applicationContext.filesDir, CACHE_FILE_NAME)
+    private val historyFile = File(context.applicationContext.filesDir, HISTORY_FILE_NAME)
 
     fun load(): UtilitySnapshot {
         if (!cacheFile.exists()) return UtilitySnapshot()
@@ -129,14 +149,23 @@ class UtilityRepository(context: Context) {
             } else {
                 null
             }
-            UtilitySnapshot(roomLabel = roomLabel, meters = meters, netFee = netFee, updatedAtMillis = updatedAt)
+            val statsMap = computeAllUsageStats(meters)
+            UtilitySnapshot(
+                roomLabel = roomLabel,
+                meters = meters,
+                netFee = netFee,
+                usageStats = statsMap,
+                updatedAtMillis = updatedAt
+            )
         }.getOrDefault(UtilitySnapshot())
     }
 
-    fun save(snapshot: UtilitySnapshot) {
+    fun save(snapshot: UtilitySnapshot): UtilitySnapshot {
+        recordHistory(snapshot.meters)
+        val enriched = snapshot.copy(usageStats = computeAllUsageStats(snapshot.meters))
         runCatching {
             val arr = JSONArray()
-            for (m in snapshot.meters) {
+            for (m in enriched.meters) {
                 arr.put(
                     JSONObject().apply {
                         put("areaName", m.areaName)
@@ -153,10 +182,10 @@ class UtilityRepository(context: Context) {
                 )
             }
             val root = JSONObject().apply {
-                put("roomLabel", snapshot.roomLabel)
-                put("updatedAtMillis", snapshot.updatedAtMillis)
+                put("roomLabel", enriched.roomLabel)
+                put("updatedAtMillis", enriched.updatedAtMillis)
                 put("meters", arr)
-                snapshot.netFee?.let { nf ->
+                enriched.netFee?.let { nf ->
                     put(
                         "netFee",
                         JSONObject().apply {
@@ -178,13 +207,90 @@ class UtilityRepository(context: Context) {
                 tmp.delete()
             }
         }
+        return enriched
+    }
+
+    private fun recordHistory(meters: List<UtilityMeter>) {
+        if (meters.isEmpty()) return
+        runCatching {
+            val root = if (historyFile.exists()) {
+                runCatching { JSONObject(historyFile.readText(Charsets.UTF_8)) }.getOrDefault(JSONObject())
+            } else {
+                JSONObject()
+            }
+            val todayStr = java.time.LocalDate.now().toString()
+            val cutoff = java.time.LocalDate.now().minusDays(MAX_HISTORY_DAYS.toLong())
+
+            for (meter in meters) {
+                val key = meter.historyKey
+                val meterObj = root.optJSONObject(key) ?: JSONObject()
+                meterObj.put(todayStr, meter.surplus)
+
+                // Prune entries older than 14 days
+                val pruned = JSONObject()
+                val dateKeys = mutableListOf<String>()
+                val iter = meterObj.keys()
+                while (iter.hasNext()) {
+                    val d = iter.next()
+                    val parsed = runCatching { java.time.LocalDate.parse(d) }.getOrNull()
+                    if (parsed != null && !parsed.isBefore(cutoff)) {
+                        dateKeys.add(d)
+                    }
+                }
+                dateKeys.sorted().takeLast(MAX_HISTORY_DAYS).forEach { d ->
+                    pruned.put(d, meterObj.optDouble(d, 0.0))
+                }
+                root.put(key, pruned)
+            }
+            historyFile.writeText(root.toString(), Charsets.UTF_8)
+        }
+    }
+
+    private fun computeAllUsageStats(meters: List<UtilityMeter>): Map<String, UtilityUsageStats> {
+        if (meters.isEmpty() || !historyFile.exists()) return emptyMap()
+        val root = runCatching { JSONObject(historyFile.readText(Charsets.UTF_8)) }.getOrNull() ?: return emptyMap()
+        val result = mutableMapOf<String, UtilityUsageStats>()
+        for (meter in meters) {
+            val meterObj = root.optJSONObject(meter.historyKey) ?: continue
+            val points = mutableListOf<Pair<java.time.LocalDate, Double>>()
+            val iter = meterObj.keys()
+            while (iter.hasNext()) {
+                val dStr = iter.next()
+                val d = runCatching { java.time.LocalDate.parse(dStr) }.getOrNull() ?: continue
+                points.add(d to meterObj.optDouble(dStr, 0.0))
+            }
+            points.sortBy { it.first }
+            if (points.size < 2) continue
+
+            var totalConsumed = 0.0
+            var totalDays = 0L
+            for (i in 1 until points.size) {
+                val (prevDate, prevVal) = points[i - 1]
+                val (currDate, currVal) = points[i]
+                val delta = prevVal - currVal
+                // If balance jumped upward, treat as recharge and skip this interval
+                if (delta < 0.0) continue
+                val gap = java.time.temporal.ChronoUnit.DAYS.between(prevDate, currDate).coerceAtLeast(1L)
+                totalConsumed += delta
+                totalDays += gap
+            }
+            if (totalDays > 0L && totalConsumed > 0.01) {
+                val dailyAvg = totalConsumed / totalDays.toDouble()
+                val estDays = (meter.surplus / dailyAvg).toInt().coerceIn(0, 999)
+                result[meter.historyKey] = UtilityUsageStats(dailyAvg = dailyAvg, estimatedDays = estDays)
+            }
+        }
+        return result
     }
 
     fun clear() {
         runCatching { if (cacheFile.exists()) cacheFile.delete() }
+        runCatching { if (historyFile.exists()) historyFile.delete() }
     }
 
     companion object {
         private const val CACHE_FILE_NAME = "utility_cache.json"
+        private const val HISTORY_FILE_NAME = "utility_history.json"
+        private const val MAX_HISTORY_DAYS = 14
     }
 }

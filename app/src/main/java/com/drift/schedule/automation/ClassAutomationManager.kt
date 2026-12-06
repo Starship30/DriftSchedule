@@ -187,10 +187,10 @@ object ClassAutomationManager {
             // eligible for Android 16+ Live Updates promotion.
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "课中实况通知",
+                "课中实时进度通知",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "上课前 15 分钟至下课期间展示课程实况与剩余时间"
+                description = "上课前 15 分钟至下课期间在锁屏与通知栏实时显示课程进度与下课倒计时"
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 setShowBadge(false)
                 enableVibration(false)
@@ -334,16 +334,21 @@ object ClassAutomationManager {
         val prefs = AppPreferences(appContext)
         if (!prefs.utilityLowAlertEnabled || !hasNotificationPermission(appContext)) return
 
-        val threshold = prefs.utilityLowThreshold.toDouble()
+        val userThreshold = prefs.utilityLowThreshold.toDouble()
         val warnings = mutableListOf<String>()
         for (meter in snapshot.meters) {
-            if (meter.surplus < threshold) {
+            val meterThreshold = if (meter.isWater) {
+                minOf(userThreshold, com.drift.schedule.data.UtilityMeter.LOW_WATER_THRESHOLD)
+            } else {
+                maxOf(userThreshold, com.drift.schedule.data.UtilityMeter.LOW_ELEC_THRESHOLD)
+            }
+            if (meter.surplus < meterThreshold) {
                 warnings.add("${meter.shortLabel}仅剩 ${meter.surplusText}${meter.unit}")
             }
         }
         snapshot.netFee?.let { nf ->
             val days = nf.daysUntilExpire()
-            if (days != null && days <= 2L) {
+            if (days != null && days <= 3L) {
                 val hint = if (days <= 0L) "已到期" else "剩 ${days} 天到期"
                 warnings.add("校园网${hint}（${nf.expireDate}）")
             }

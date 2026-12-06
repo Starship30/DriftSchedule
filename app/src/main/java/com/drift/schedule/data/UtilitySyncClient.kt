@@ -64,7 +64,6 @@ class UtilitySyncClient(
                 updatedAtMillis = System.currentTimeMillis()
             )
             utilityRepository.save(snapshot)
-            snapshot
         }.recoverCatching { err ->
             val friendly = when (err) {
                 is SocketTimeoutException -> "校园生活服务连接超时，请稍后重试。"

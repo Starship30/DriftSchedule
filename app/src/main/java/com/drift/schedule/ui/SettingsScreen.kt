@@ -1457,14 +1457,14 @@ private fun NotificationsSettingsContent(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "课中实况通知（Live Updates）",
+                    text = "课中实时进度通知",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.textPrimary
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Android 16+ 支持标准原生实况窗；Android 15 及以下受系统限制将回退为原生状态栏倒计时通知。",
+                    text = "在锁屏与通知栏实时显示当前课程进度与下课倒计时（支持标准实况窗的系统将自动折叠展示）。",
                     fontSize = 12.sp,
                     color = palette.textSecondary
                 )
