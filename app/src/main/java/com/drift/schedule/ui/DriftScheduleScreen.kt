@@ -1,15 +1,20 @@
 package com.drift.schedule.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -571,6 +576,12 @@ private fun ScheduleMainPage(
     var listRootOffset by remember { mutableStateOf(Offset.Zero) }
     var floatingHeaderHeightPx by remember { mutableIntStateOf(0) }
     var showWeekJumpDialog by remember { mutableStateOf(false) }
+    var swipeOffsetX by remember { mutableStateOf(0f) }
+    val animatedSwipeOffsetX by animateFloatAsState(
+        targetValue = swipeOffsetX,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
+        label = "weekSwipeDrag"
+    )
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val headerTopInsetDp = with(density) {
@@ -590,16 +601,26 @@ private fun ScheduleMainPage(
                 .pointerInput(Unit) {
                     var dragAccumX = 0f
                     detectHorizontalDragGestures(
-                        onDragStart = { dragAccumX = 0f },
-                        onDragCancel = { dragAccumX = 0f },
-                        onHorizontalDrag = { _, dragAmount -> dragAccumX += dragAmount },
+                        onDragStart = {
+                            dragAccumX = 0f
+                            swipeOffsetX = 0f
+                        },
+                        onDragCancel = {
+                            dragAccumX = 0f
+                            swipeOffsetX = 0f
+                        },
+                        onHorizontalDrag = { _, dragAmount ->
+                            dragAccumX += dragAmount
+                            swipeOffsetX = (dragAccumX * 0.42f).coerceIn(-140f, 140f)
+                        },
                         onDragEnd = {
-                            if (dragAccumX < -90f) {
+                            if (dragAccumX < -75f) {
                                 viewModel.shiftWeek(1)
-                            } else if (dragAccumX > 90f) {
+                            } else if (dragAccumX > 75f) {
                                 viewModel.shiftWeek(-1)
                             }
                             dragAccumX = 0f
+                            swipeOffsetX = 0f
                         }
                     )
                 }
@@ -637,14 +658,38 @@ private fun ScheduleMainPage(
 
             if (state.isWeekGridView) {
                 item {
-                    WeekGridScheduleCard(
-                        schedule = schedule,
-                        weekDays = weekDays,
-                        today = today,
-                        colorTheme = state.courseColorTheme,
-                        liquidGlassEnabled = state.liquidGlassEnabled,
-                        onCourseClick = { editingNoteEvent = it }
-                    )
+                    val weekMonday = weekDays.first()
+                    AnimatedContent(
+                        targetState = weekMonday,
+                        transitionSpec = {
+                            val forward = targetState.isAfter(initialState)
+                            val enterOffset: (Int) -> Int = { if (forward) (it * 0.36f).toInt() else -(it * 0.36f).toInt() }
+                            val exitOffset: (Int) -> Int = { if (forward) -(it * 0.36f).toInt() else (it * 0.36f).toInt() }
+                            (slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 420f), enterOffset) + fadeIn(tween(220))) togetherWith
+                                (slideOutHorizontally(tween(190), exitOffset) + fadeOut(tween(160)))
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                translationX = animatedSwipeOffsetX
+                                val shrink = (kotlin.math.abs(animatedSwipeOffsetX) / 4000f).coerceAtMost(0.03f)
+                                scaleX = 1f - shrink
+                                scaleY = 1f - shrink
+                            },
+                        label = "weekGridCardSlide"
+                    ) { targetMonday ->
+                        val targetWeekDays = remember(targetMonday) {
+                            (0L..6L).map { targetMonday.plusDays(it) }
+                        }
+                        WeekGridScheduleCard(
+                            schedule = schedule,
+                            weekDays = targetWeekDays,
+                            today = today,
+                            colorTheme = state.courseColorTheme,
+                            liquidGlassEnabled = state.liquidGlassEnabled,
+                            onCourseClick = { editingNoteEvent = it }
+                        )
+                    }
                 }
             } else {
                 if (dayCourses.isEmpty()) {
