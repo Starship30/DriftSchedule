@@ -82,12 +82,15 @@ class DriftUtilityWidget : GlanceAppWidget() {
     )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val prefs = AppPreferences(context)
         val snapshot = UtilityRepository(context).load()
-        val liquidGlassEnabled = AppPreferences(context).liquidGlassEnabled
+        val liquidGlassEnabled = prefs.liquidGlassEnabled
+        val customDormLabel = prefs.customDormLabel
 
         provideContent {
             DriftUtilityWidgetContent(
                 snapshot = snapshot,
+                customDormLabel = customDormLabel,
                 liquidGlassEnabled = liquidGlassEnabled
             )
         }
@@ -124,6 +127,7 @@ class DriftUtilityWidgetReceiver : GlanceAppWidgetReceiver() {
 @Composable
 private fun DriftUtilityWidgetContent(
     snapshot: UtilitySnapshot,
+    customDormLabel: String,
     liquidGlassEnabled: Boolean
 ) {
     val context = LocalContext.current
@@ -161,7 +165,7 @@ private fun DriftUtilityWidgetContent(
         Column(
             modifier = GlanceModifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = if (isCompactHeight) 8.dp else 10.dp)
+                .padding(horizontal = 14.dp, vertical = if (isCompactHeight) 9.dp else 12.dp)
         ) {
             // Header row: Room label + Update time + Refresh button
             Row(
@@ -169,10 +173,10 @@ private fun DriftUtilityWidgetContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = snapshot.roomLabel.ifBlank { "宿舍水电" },
+                    text = customDormLabel.ifBlank { snapshot.roomLabel }.ifBlank { "宿舍水电" },
                     style = TextStyle(
                         color = IosWidgetColors.primary,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     ),
                     maxLines = 1,
@@ -196,9 +200,7 @@ private fun DriftUtilityWidgetContent(
 
                 Box(
                     modifier = GlanceModifier
-                        .size(22.dp)
-                        .cornerRadius(11.dp)
-                        .background(IosWidgetColors.refreshChipBg)
+                        .size(26.dp)
                         .clickable(actionRunCallback<RefreshUtilityWidgetAction>()),
                     contentAlignment = Alignment.Center
                 ) {
@@ -206,7 +208,7 @@ private fun DriftUtilityWidgetContent(
                         provider = ImageProvider(R.drawable.ic_widget_refresh),
                         contentDescription = "刷新水电",
                         colorFilter = ColorFilter.tint(IosWidgetColors.accent),
-                        modifier = GlanceModifier.size(12.dp)
+                        modifier = GlanceModifier.size(14.dp)
                     )
                 }
             }
@@ -241,12 +243,12 @@ private fun DriftUtilityWidgetContent(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "登录校园账号后轻点右上角刷新",
+                        text = "轻点右上角刷新",
                         style = TextStyle(
                             color = IosWidgetColors.secondary,
-                            fontSize = 11.sp
+                            fontSize = 12.sp
                         ),
-                        maxLines = 2
+                        maxLines = 1
                     )
                 }
             } else if (isWide) {
@@ -273,7 +275,7 @@ private fun DriftUtilityWidgetContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     allMeters.take(4).forEachIndexed { idx, meter ->
-                        if (idx > 0) Spacer(modifier = GlanceModifier.height(3.dp))
+                        if (idx > 0) Spacer(modifier = GlanceModifier.height(6.dp))
                         CompactMeterRow(meter = meter)
                     }
                 }
@@ -347,7 +349,7 @@ private fun CompactMeterRow(meter: UtilityMeter) {
             text = meter.shortLabel,
             style = TextStyle(
                 color = IosWidgetColors.secondary,
-                fontSize = 11.sp
+                fontSize = 12.sp
             ),
             maxLines = 1,
             modifier = GlanceModifier.defaultWeight()
@@ -356,7 +358,7 @@ private fun CompactMeterRow(meter: UtilityMeter) {
             text = "${meter.surplusText}${meter.unit}",
             style = TextStyle(
                 color = valueColor,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
             ),
             maxLines = 1

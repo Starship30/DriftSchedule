@@ -376,15 +376,34 @@ class UtilitySyncClient(
             }
 
             client.newCall(reqBuilder.build()).execute().use { resp ->
-                val foundSca = extractCookieValue(resp.headers("Set-Cookie"), "sca.token")
+                val setCookies = resp.headers("Set-Cookie")
+                val foundSca = extractCookieValue(setCookies, "sca.token")
                 if (foundSca.isNotBlank()) scaToken = foundSca
-                val foundJsid = extractCookieValue(resp.headers("Set-Cookie"), "JSESSIONID")
+                val foundJsid = extractCookieValue(setCookies, "JSESSIONID")
                 if (foundJsid.isNotBlank()) jsessionId = foundJsid
 
                 val location = resp.header("Location").orEmpty().trim()
+                val body = if (resp.code !in 300..399 && scaToken.isEmpty()) {
+                    runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                } else {
+                    ""
+                }
+                if (scaToken.isEmpty() && body.isNotBlank()) {
+                    scaToken = extractScaTokenFromBody(body)
+                }
+                val jsRedirect = if (scaToken.isEmpty() && resp.code == 200 && body.isNotBlank()) {
+                    extractHtmlOrJsRedirect(body)
+                } else {
+                    ""
+                }
+                val bodyHint = if (scaToken.isEmpty() && resp.code !in 300..399 && body.isNotBlank()) {
+                    " body=${body.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim().take(110)}"
+                } else {
+                    ""
+                }
                 SyncDiagnosticLog.log(
                     "ZHNY",
-                    "hop=$hop HTTP ${resp.code} hasSca=${scaToken.isNotEmpty()} vpn=$useWebVpn loc=${SyncDiagnosticLog.sanitizeUrl(location)}"
+                    "hop=$hop HTTP ${resp.code} hasSca=${scaToken.isNotEmpty()} vpn=$useWebVpn cookies=[${SyncDiagnosticLog.cookieNamesOnly(setCookies)}] loc=${SyncDiagnosticLog.sanitizeUrl(location.ifBlank { jsRedirect })}$bodyHint"
                 )
                 if (scaToken.isNotEmpty()) {
                     keepGoing = false
@@ -397,6 +416,13 @@ class UtilitySyncClient(
                         currentUrl = casEntryUrl
                     } else {
                         currentUrl = nextUrl
+                    }
+                } else if (jsRedirect.isNotEmpty()) {
+                    val nextUrl = resp.request.url.resolve(jsRedirect)?.toString() ?: jsRedirect
+                    if (nextUrl != currentUrl) {
+                        currentUrl = nextUrl
+                    } else {
+                        keepGoing = false
                     }
                 } else {
                     keepGoing = false
@@ -415,11 +441,50 @@ class UtilitySyncClient(
         val prefix = "$name="
         for (sc in setCookies) {
             val pair = sc.substringBefore(";").trim()
-            if (pair.startsWith(prefix)) {
-                val v = pair.removePrefix(prefix).trim()
+            if (pair.startsWith(prefix, ignoreCase = true)) {
+                val v = pair.substring(prefix.length).trim()
                 if (v.isNotEmpty()) return v
             }
         }
+        return ""
+    }
+
+    private fun extractScaTokenFromBody(body: String): String {
+        val trimmed = body.trim()
+        if (trimmed.startsWith("{")) {
+            val json = runCatching { JSONObject(trimmed) }.getOrNull()
+            if (json != null) {
+                val direct = json.optString("token", "")
+                    .ifBlank { json.optString("sca.token", "") }
+                    .ifBlank { json.optJSONObject("data")?.optString("token", "").orEmpty() }
+                    .ifBlank { json.optJSONObject("data")?.optString("sca.token", "").orEmpty() }
+                    .trim()
+                if (direct.length >= 12) return direct
+            }
+        }
+        val cookieMatch = Regex("""sca\.token['"\s:=]+([A-Za-z0-9._\-]{12,})""").find(body)
+        if (cookieMatch != null) return cookieMatch.groupValues[1]
+        val tokenMatch = Regex("""["']token["']\s*[:=]\s*["']([A-Za-z0-9._\-]{16,})["']""").find(body)
+        if (tokenMatch != null) return tokenMatch.groupValues[1]
+        return ""
+    }
+
+    private fun extractHtmlOrJsRedirect(body: String): String {
+        val metaMatch = Regex(
+            """<meta[^>]*http-equiv=["']?refresh["']?[^>]*content=["'][^"']*url=([^"'\s>]+)""",
+            RegexOption.IGNORE_CASE
+        ).find(body)
+        if (metaMatch != null) return metaMatch.groupValues[1].trim()
+        val jsMatch = Regex(
+            """(?:window\.|top\.|self\.)?location(?:\.href)?\s*=\s*["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(body)
+        if (jsMatch != null) return jsMatch.groupValues[1].trim()
+        val replaceMatch = Regex(
+            """location\.replace\(\s*["']([^"']+)["']\s*\)""",
+            RegexOption.IGNORE_CASE
+        ).find(body)
+        if (replaceMatch != null) return replaceMatch.groupValues[1].trim()
         return ""
     }
 

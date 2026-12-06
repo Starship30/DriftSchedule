@@ -5,9 +5,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -28,11 +33,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -363,29 +368,59 @@ fun LifeScreen(
     }
 
     if (showDormPickerDialog) {
-        var dormInput by remember(state.customDormLabel, utility.roomLabel) {
-            mutableStateOf(state.customDormLabel.ifBlank { utility.roomLabel })
+        val areas = remember { listOf("南一区", "南二区", "北一区", "北二区", "东区", "西区", "校本部") }
+        val buildings = remember {
+            listOf("A栋", "B栋", "C栋", "D栋", "E栋", "F栋", "G栋", "H栋") + (1..20).map { "${it}栋" }
         }
+        val rooms = remember {
+            (1..9).flatMap { floor -> (1..30).map { num -> "$floor%02d".format(num) } }
+        }
+
+        val currentLabel = state.customDormLabel.ifBlank { utility.roomLabel }
+        val initAreaIdx = remember(currentLabel) {
+            areas.indexOfFirst { currentLabel.contains(it) }.takeIf { it >= 0 } ?: 1
+        }
+        val initBldgIdx = remember(currentLabel) {
+            buildings.indexOfFirst { currentLabel.contains(it, ignoreCase = true) }.takeIf { it >= 0 } ?: 2
+        }
+        val initRoomIdx = remember(currentLabel) {
+            val foundNum = Regex("""\b([1-9]\d{2})\b""").find(currentLabel)?.groupValues?.getOrNull(1)
+            if (foundNum != null) rooms.indexOf(foundNum).takeIf { it >= 0 } ?: 0 else 0
+        }
+
+        val areaState = rememberLazyListState(initialFirstVisibleItemIndex = initAreaIdx)
+        val bldgState = rememberLazyListState(initialFirstVisibleItemIndex = initBldgIdx)
+        val roomState = rememberLazyListState(initialFirstVisibleItemIndex = initRoomIdx)
+
+        val selectedArea by remember { derivedStateOf { areas.getOrElse(areaState.firstVisibleItemIndex) { areas.first() } } }
+        val selectedBldg by remember { derivedStateOf { buildings.getOrElse(bldgState.firstVisibleItemIndex) { buildings.first() } } }
+        val selectedRoom by remember { derivedStateOf { rooms.getOrElse(roomState.firstVisibleItemIndex) { rooms.first() } } }
+        val previewDormLabel = "$selectedArea $selectedBldg $selectedRoom"
+
         AlertDialog(
             onDismissRequest = { showDormPickerDialog = false },
             containerColor = palette.solidCard,
             titleContentColor = palette.textPrimary,
             textContentColor = palette.textSecondary,
             title = {
-                Text(
-                    text = "选择宿舍",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Column {
+                    Text(
+                        text = "选择宿舍",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = previewDormLabel,
+                        fontSize = 13.sp,
+                        color = palette.accent,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (utility.availableRooms.isNotEmpty()) {
-                        Text(
-                            text = "已同步到的宿舍（点击直接选用）",
-                            fontSize = 12.sp,
-                            color = palette.textSecondary
-                        )
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -393,8 +428,7 @@ fun LifeScreen(
                                 .border(BorderStroke(0.5.dp, palette.separator), RoundedCornerShape(12.dp))
                         ) {
                             utility.availableRooms.forEachIndexed { idx, room ->
-                                val isSelected = state.selectedDormRoomId == room.roomId ||
-                                    (state.selectedDormRoomId.isBlank() && state.customDormLabel == room.label)
+                                val isSelected = state.selectedDormRoomId == room.roomId
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -402,7 +436,7 @@ fun LifeScreen(
                                             viewModel.saveDormSelection(room.label, room.roomId)
                                             showDormPickerDialog = false
                                         }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
@@ -425,34 +459,55 @@ fun LifeScreen(
                                 }
                             }
                         }
-                    } else {
-                        Text(
-                            text = "手动填写你的宿舍楼栋与房号，保存后将长期记住。",
-                            fontSize = 12.sp,
-                            color = palette.textSecondary
-                        )
                     }
-                    OutlinedTextField(
-                        value = dormInput,
-                        onValueChange = { dormInput = it },
-                        singleLine = true,
-                        label = { Text("宿舍名称") },
-                        placeholder = { Text("例如 东区 5 栋 302") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+
+                    // iOS-style 3-column scrollable wheel picker
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(156.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (palette.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f))
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            IosWheelPickerColumn(
+                                items = areas,
+                                listState = areaState,
+                                modifier = Modifier.weight(1.1f)
+                            )
+                            IosWheelPickerColumn(
+                                items = buildings,
+                                listState = bldgState,
+                                modifier = Modifier.weight(0.95f)
+                            )
+                            IosWheelPickerColumn(
+                                items = rooms,
+                                listState = roomState,
+                                modifier = Modifier.weight(0.95f)
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.saveDormSelection(dormInput, state.selectedDormRoomId)
+                        viewModel.saveDormSelection(previewDormLabel, state.selectedDormRoomId)
                         showDormPickerDialog = false
-                    },
-                    enabled = dormInput.trim().isNotEmpty()
+                    }
                 ) {
                     Text(
                         text = "保存",
-                        color = if (dormInput.trim().isNotEmpty()) palette.accent else palette.textTertiary,
+                        color = palette.accent,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -475,6 +530,43 @@ fun LifeScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun IosWheelPickerColumn(
+    items: List<String>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalGlassPalette.current
+    val snapFling = rememberSnapFlingBehavior(lazyListState = listState)
+    val selectedIndex by remember { derivedStateOf { listState.firstVisibleItemIndex } }
+
+    LazyColumn(
+        state = listState,
+        flingBehavior = snapFling,
+        contentPadding = PaddingValues(vertical = 56.dp),
+        modifier = modifier.height(156.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        itemsIndexed(items) { index, label ->
+            val isSelected = index == selectedIndex
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    color = if (isSelected) palette.textPrimary else palette.textTertiary,
+                    fontSize = if (isSelected) 16.sp else 14.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1
+                )
+            }
+        }
     }
 }
 

@@ -191,6 +191,10 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         }
         if (cleanRoomId.isNotBlank()) {
             refreshUtilityBalances(silent = true)
+        } else {
+            viewModelScope.launch {
+                WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+            }
         }
     }
 

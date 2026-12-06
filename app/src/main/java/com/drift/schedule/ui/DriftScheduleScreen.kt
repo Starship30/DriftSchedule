@@ -16,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -586,6 +587,22 @@ private fun ScheduleMainPage(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .pointerInput(Unit) {
+                    var dragAccumX = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragAccumX = 0f },
+                        onDragCancel = { dragAccumX = 0f },
+                        onHorizontalDrag = { _, dragAmount -> dragAccumX += dragAmount },
+                        onDragEnd = {
+                            if (dragAccumX < -90f) {
+                                viewModel.shiftWeek(1)
+                            } else if (dragAccumX > 90f) {
+                                viewModel.shiftWeek(-1)
+                            }
+                            dragAccumX = 0f
+                        }
+                    )
+                }
                 .onGloballyPositioned { coords ->
                     listRootOffset = coords.positionInRoot()
                 }
