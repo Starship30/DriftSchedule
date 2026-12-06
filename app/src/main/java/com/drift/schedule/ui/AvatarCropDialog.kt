@@ -257,7 +257,7 @@ fun AvatarCropDialog(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 32.dp),
+                    .padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 64.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
