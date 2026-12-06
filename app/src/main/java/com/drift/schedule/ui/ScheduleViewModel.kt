@@ -139,7 +139,7 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
     fun jumpToWeek(targetWeek: Int) {
         val clamped = targetWeek.coerceIn(1, 30)
         _uiState.update { state ->
-            val startMonday = state.cached.schedule.semesterStartDate
+            val startMonday = state.cached.schedule.semesterStart
             val dayOffset = (state.selectedDate.dayOfWeek.value - 1).toLong()
             val targetDate = startMonday.plusWeeks((clamped - 1).toLong()).plusDays(dayOffset)
             state.copy(selectedDate = targetDate)
