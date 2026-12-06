@@ -530,9 +530,9 @@ class SchoolSyncClient(
         var lastCode = 0
         var lastDetail = ""
 
-        for (hop in 0 until 3) {
+        for (hop in 0 until 6) {
             SyncDiagnosticLog.log("WebVPN", "hop=$hop GET ${SyncDiagnosticLog.sanitizeUrl(currentUrl)}")
-            val req = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(currentUrl)
                 .header(
                     "Accept",
@@ -542,25 +542,49 @@ class SchoolSyncClient(
                 .header("User-Agent", USER_AGENT)
                 .header("Referer", WECHAT_REFERER)
                 .get()
-                .build()
 
-            client.newCall(req).execute().use { response ->
+            if (currentUrl.startsWith(WEBVPN_HOST)) {
+                val existingCookie = credentialStore.buildWebVpnCookieHeader()
+                if (existingCookie.isNotEmpty()) {
+                    reqBuilder.header("Cookie", existingCookie)
+                }
+            }
+
+            client.newCall(reqBuilder.build()).execute().use { response ->
                 lastCode = response.code
                 val setCookies = response.headers("Set-Cookie")
-                val location = response.header("Location").orEmpty()
+                val location = response.header("Location").orEmpty().trim()
+                val body = if (lastCode !in 300..399) {
+                    runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+                } else {
+                    ""
+                }
+                val bodyHint = if (body.isNotBlank()) " body=${extractServerMessage(body).take(120)}" else ""
                 SyncDiagnosticLog.log(
                     "WebVPN",
-                    "hop=$hop -> HTTP $lastCode setCookies=[${SyncDiagnosticLog.cookieNamesOnly(setCookies)}] loc=${SyncDiagnosticLog.sanitizeUrl(location)}"
+                    "hop=$hop -> HTTP $lastCode cookies=[${SyncDiagnosticLog.cookieNamesOnly(setCookies)}] loc=${SyncDiagnosticLog.sanitizeUrl(location)}$bodyHint"
                 )
                 rememberWebVpnCookies(setCookies)
                 if (credentialStore.hasWebVpnSession()) {
                     SyncDiagnosticLog.log("WebVPN", "ticket acquired on hop=$hop")
                     return
                 }
-                val body = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
                 lastDetail = extractServerMessage(body, location.take(80))
-                if (lastCode in 300..399 && location.startsWith(WEBVPN_HOST)) {
-                    currentUrl = location
+                if (lastCode in 300..399 && location.isNotEmpty()) {
+                    var nextUrl = when {
+                        location.startsWith("http://") || location.startsWith("https://") -> location
+                        location.startsWith("/") -> {
+                            val origin = if (currentUrl.startsWith(AUTH)) AUTH else WEBVPN_HOST
+                            "$origin$location"
+                        }
+                        else -> location
+                    }
+                    // If WebVPN redirects to CAS login, inject idToken for seamless SSO ticket exchange
+                    if (nextUrl.startsWith("$AUTH/cas/login") && !nextUrl.contains("idToken=")) {
+                        val sep = if (nextUrl.contains("?")) "&" else "?"
+                        nextUrl = "$nextUrl${sep}idToken=${URLEncoder.encode(idToken, "UTF-8")}"
+                    }
+                    currentUrl = nextUrl
                 } else {
                     return@use
                 }
@@ -819,6 +843,12 @@ class SchoolSyncClient(
                 }
 
                 val text = response.body?.string().orEmpty()
+                if (status != 200) {
+                    SyncDiagnosticLog.log(
+                        if (isWebVpnHost) "WebVPN" else if (isCasHost) "CAS" else "JW",
+                        "ERR HTTP $status detail=${extractServerMessage(text).take(140)}"
+                    )
+                }
                 if (status == 401 || status == 403 || (isCasHost && status in 400..499 && status != 429)) {
                     val serverMsg = extractServerMessage(text)
                     val detail = if (serverMsg.isNotBlank()) "：$serverMsg" else ""

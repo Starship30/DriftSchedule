@@ -249,6 +249,19 @@ class UtilitySyncClient(
         val planName = REGEX_PLAN_NAME.find(dashboardHtml)?.groupValues?.getOrNull(1).orEmpty().trim()
         val ipCount = REGEX_IP_COUNT.find(dashboardHtml)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
         val ipMaxCount = REGEX_IP_MAX_COUNT.find(dashboardHtml)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val expireDate = REGEX_CYCLE_EXPIRE.find(dashboardHtml)?.groupValues?.getOrNull(2).orEmpty().trim()
+            .ifBlank {
+                val stopMs = REGEX_STOP_DATE.find(dashboardHtml)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                if (stopMs != null && stopMs > 0L) {
+                    java.time.Instant.ofEpochMilli(stopMs)
+                        .atZone(java.time.ZoneId.systemDefault())
+                        .toLocalDate()
+                        .plusMonths(1)
+                        .toString()
+                } else {
+                    ""
+                }
+            }
 
         val usedFlowGb = if (useFlowMb >= 1024.0) {
             String.format("%.1f GB", useFlowMb / 1024.0)
@@ -260,6 +273,7 @@ class UtilitySyncClient(
             leftMoney = leftMoney,
             leftMoneyText = String.format("%.2f", leftMoney),
             planName = planName.ifBlank { "校园宽带" },
+            expireDate = expireDate,
             usedFlowGbText = usedFlowGb,
             onlineCount = ipCount,
             maxOnlineCount = ipMaxCount
@@ -383,5 +397,7 @@ class UtilitySyncClient(
         private val REGEX_PLAN_NAME = Regex(""""defaultName"\s*:\s*"([^"]+)"""")
         private val REGEX_IP_COUNT = Regex(""""ipCount"\s*:\s*(\d+)""")
         private val REGEX_IP_MAX_COUNT = Regex(""""ipMaxCount"\s*:\s*(\d+)""")
+        private val REGEX_CYCLE_EXPIRE = Regex("""(\d{4}-\d{2}-\d{2})\s*</span>\s*至\s*<span[^>]*>\s*(\d{4}-\d{2}-\d{2})""")
+        private val REGEX_STOP_DATE = Regex(""""stopDate"\s*:\s*(\d{13})""")
     }
 }

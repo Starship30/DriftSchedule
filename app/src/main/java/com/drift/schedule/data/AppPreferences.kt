@@ -96,6 +96,18 @@ class AppPreferences(context: Context) {
         get() = prefs.getInt(KEY_PREV_NOTIF_VOLUME, -1)
         set(value) = prefs.edit().putInt(KEY_PREV_NOTIF_VOLUME, value).apply()
 
+    var utilityLowAlertEnabled: Boolean
+        get() = prefs.getBoolean(KEY_UTILITY_LOW_ALERT_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_UTILITY_LOW_ALERT_ENABLED, value).apply()
+
+    var utilityLowThreshold: Float
+        get() = prefs.getFloat(KEY_UTILITY_LOW_THRESHOLD, 10f).coerceIn(1f, 100f)
+        set(value) = prefs.edit().putFloat(KEY_UTILITY_LOW_THRESHOLD, value.coerceIn(1f, 100f)).apply()
+
+    var lastUtilityAlertMillis: Long
+        get() = prefs.getLong(KEY_LAST_UTILITY_ALERT_MILLIS, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_UTILITY_ALERT_MILLIS, value).apply()
+
     fun clearSyncOverride() {
         prefs.edit()
             .remove(KEY_MANUAL_START_OVERRIDE)
@@ -122,5 +134,8 @@ class AppPreferences(context: Context) {
         private const val KEY_PREV_RINGER_MODE = "prev_ringer_mode"
         private const val KEY_PREV_RING_VOLUME = "prev_ring_volume"
         private const val KEY_PREV_NOTIF_VOLUME = "prev_notif_volume"
+        private const val KEY_UTILITY_LOW_ALERT_ENABLED = "utility_low_alert_enabled"
+        private const val KEY_UTILITY_LOW_THRESHOLD = "utility_low_threshold"
+        private const val KEY_LAST_UTILITY_ALERT_MILLIS = "last_utility_alert_millis"
     }
 }

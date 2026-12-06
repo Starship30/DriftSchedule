@@ -29,12 +29,30 @@ data class NetFeeInfo(
     val leftMoney: Double = 0.0,
     val leftMoneyText: String = "0.00",
     val planName: String = "",
+    val expireDate: String = "",
     val usedFlowGbText: String = "",
     val onlineCount: Int = 0,
     val maxOnlineCount: Int = 0
 ) {
-    val isLowBalance: Boolean
-        get() = leftMoney < 5.0
+    fun daysUntilExpire(): Long? {
+        if (expireDate.isBlank()) return null
+        return runCatching {
+            val exp = java.time.LocalDate.parse(expireDate.take(10))
+            java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.now(), exp)
+        }.getOrNull()
+    }
+
+    val shortExpireLabel: String
+        get() = when {
+            expireDate.length >= 10 -> expireDate.substring(5, 10) + "到期"
+            else -> "¥$leftMoneyText"
+        }
+
+    val isExpiringSoon: Boolean
+        get() {
+            val days = daysUntilExpire()
+            return days != null && days <= 3L
+        }
 }
 
 data class UtilitySnapshot(
@@ -44,22 +62,23 @@ data class UtilitySnapshot(
     val updatedAtMillis: Long = 0L
 ) {
     val hasData: Boolean get() = meters.isNotEmpty() || netFee != null
-    val hasLowBalance: Boolean get() = meters.any { it.isLowBalance } || (netFee?.isLowBalance == true)
+
+    fun lowBalanceCount(threshold: Double = UtilityMeter.LOW_BALANCE_THRESHOLD): Int {
+        val meterLow = meters.count { it.surplus < threshold }
+        val netLow = if (netFee?.isExpiringSoon == true) 1 else 0
+        return meterLow + netLow
+    }
+
+    val hasLowBalance: Boolean get() = lowBalanceCount() > 0
 
     fun compactSummary(): String {
         if (!hasData) return "未获取"
         val water = meters.firstOrNull { it.isWater }
         val elec = meters.filter { !it.isWater }
         val parts = mutableListOf<String>()
-        if (elec.isNotEmpty()) {
-            parts.add("电${elec.first().surplusText}°")
-        }
-        if (water != null) {
-            parts.add("水${water.surplusText}吨")
-        }
-        if (netFee != null) {
-            parts.add("网¥${netFee.leftMoneyText}")
-        }
+        if (elec.isNotEmpty()) parts.add("电${elec.first().surplusText}°")
+        if (water != null) parts.add("水${water.surplusText}吨")
+        if (netFee != null) parts.add("网${netFee.shortExpireLabel}")
         return parts.joinToString(" · ").ifBlank { "${meters.size}项表具" }
     }
 }
@@ -102,6 +121,7 @@ class UtilityRepository(context: Context) {
                     leftMoney = netObj.optDouble("leftMoney", lmText.toDoubleOrNull() ?: 0.0),
                     leftMoneyText = lmText,
                     planName = netObj.optString("planName", ""),
+                    expireDate = netObj.optString("expireDate", ""),
                     usedFlowGbText = netObj.optString("usedFlowGbText", ""),
                     onlineCount = netObj.optInt("onlineCount", 0),
                     maxOnlineCount = netObj.optInt("maxOnlineCount", 0)
@@ -143,6 +163,7 @@ class UtilityRepository(context: Context) {
                             put("leftMoney", nf.leftMoney)
                             put("leftMoneyText", nf.leftMoneyText)
                             put("planName", nf.planName)
+                            put("expireDate", nf.expireDate)
                             put("usedFlowGbText", nf.usedFlowGbText)
                             put("onlineCount", nf.onlineCount)
                             put("maxOnlineCount", nf.maxOnlineCount)

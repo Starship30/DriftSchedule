@@ -21,6 +21,7 @@ import com.drift.schedule.R
 import com.drift.schedule.data.AppPreferences
 import com.drift.schedule.data.CourseEvent
 import com.drift.schedule.data.ScheduleRepository
+import com.drift.schedule.data.UtilitySnapshot
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -47,7 +48,10 @@ class ClassAutomationReceiver : BroadcastReceiver() {
 object ClassAutomationManager {
 
     private const val CHANNEL_ID = "drift_class_live_updates_v2"
+    private const val UTILITY_ALERT_CHANNEL_ID = "drift_utility_low_alert"
     private const val NOTIFICATION_ID = 20261
+    private const val UTILITY_ALERT_NOTIFICATION_ID = 20262
+    private const val UTILITY_ALERT_COOLDOWN_MS = 12 * 60 * 60 * 1000L
     private const val REQ_AUTOMATION_ALARM = 40101
     private const val ACTION_AUTOMATION_TICK = "com.drift.schedule.action.CLASS_AUTOMATION_TICK"
     private const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
@@ -319,6 +323,69 @@ object ClassAutomationManager {
     fun cancelOngoingNotification(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(NOTIFICATION_ID)
+    }
+
+    /**
+     * Checks dormitory water/electricity balances against user's configured low-balance threshold
+     * (and campus network plan expiry <= 2 days) and sends a deduplicated alert notification.
+     */
+    fun checkAndNotifyLowUtilityBalance(context: Context, snapshot: UtilitySnapshot) {
+        val appContext = context.applicationContext
+        val prefs = AppPreferences(appContext)
+        if (!prefs.utilityLowAlertEnabled || !hasNotificationPermission(appContext)) return
+
+        val threshold = prefs.utilityLowThreshold.toDouble()
+        val warnings = mutableListOf<String>()
+        for (meter in snapshot.meters) {
+            if (meter.surplus < threshold) {
+                warnings.add("${meter.shortLabel}仅剩 ${meter.surplusText}${meter.unit}")
+            }
+        }
+        snapshot.netFee?.let { nf ->
+            val days = nf.daysUntilExpire()
+            if (days != null && days <= 2L) {
+                val hint = if (days <= 0L) "已到期" else "剩 ${days} 天到期"
+                warnings.add("校园网${hint}（${nf.expireDate}）")
+            }
+        }
+        if (warnings.isEmpty()) return
+
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - prefs.lastUtilityAlertMillis < UTILITY_ALERT_COOLDOWN_MS) return
+
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (nm.getNotificationChannel(UTILITY_ALERT_CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                UTILITY_ALERT_CHANNEL_ID,
+                "宿舍余额低价预警",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "当宿舍电费/水费低于设定阈值或校园网即将到期时提醒充值"
+            }
+            nm.createNotificationChannel(channel)
+        }
+
+        val openIntent = Intent(appContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            appContext,
+            1,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(appContext, UTILITY_ALERT_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_schedule)
+            .setContentTitle("宿舍余额低价预警")
+            .setContentText(warnings.joinToString("，") + "，请及时充值。")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(warnings.joinToString("，") + "，请及时充值。"))
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+
+        nm.notify(UTILITY_ALERT_NOTIFICATION_ID, notification)
+        prefs.lastUtilityAlertMillis = nowMs
     }
 
     private fun computeNextWakeTime(

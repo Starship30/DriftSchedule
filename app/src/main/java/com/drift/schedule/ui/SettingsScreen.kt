@@ -37,7 +37,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
@@ -79,12 +81,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -381,11 +386,17 @@ private fun SettingsRootPage(
     val schedule = state.cached.schedule
     val currentWeek = schedule.weekNumberAt(java.time.LocalDate.now())
 
-    val accountValue = when {
+    val accountTitle = when {
         state.credentials.username.isNotBlank() -> state.credentials.username
         state.credentials.mobile.isNotBlank() -> state.credentials.mobile.take(3) + "****" + state.credentials.mobile.takeLast(4)
-        else -> "未登录"
+        else -> "登录校园账号"
     }
+    val accountSubtitle = if (state.credentials.isConfigured) {
+        "校园账号 · 教务课表、水电与校园网"
+    } else {
+        "登录后自动同步课表、宿舍水电与网费"
+    }
+    val lowAlertCount = state.utility.lowBalanceCount(state.utilityLowThreshold.toDouble())
     val partnerValue = when {
         state.partnerShareStopped -> "对方已停"
         state.partnerSyncId.isNotBlank() -> "已订阅"
@@ -413,31 +424,66 @@ private fun SettingsRootPage(
             ),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // Centered iOS-style top title
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "设置",
-                color = palette.textPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.2).sp
-            )
-        }
+        // Large iOS Settings Title (mirrors native iPhone Settings)
+        Text(
+            text = "设置",
+            color = palette.textPrimary,
+            fontSize = 32.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.6).sp,
+            modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+        )
 
-        // Group 1: Campus Account (top standalone card like iOS "我的资料")
+        // Group 1: Apple Account-style Profile Card
         IosGroupedCard {
-            IosSettingsBadgeRow(
-                icon = Icons.Rounded.Person,
-                badgeColor = Color(0xFFFF3B30),
-                title = "校园账号",
-                value = accountValue,
-                onClick = { onNavigate(SettingsRoute.ACCOUNT) }
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onNavigate(SettingsRoute.ACCOUNT) }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(CircleShape)
+                        .background(if (state.credentials.isConfigured) palette.accent else Color(0xFFAEAEB2)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = accountTitle,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = accountSubtitle,
+                        fontSize = 13.sp,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = palette.textTertiary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
 
         // Group 2: Core Campus Features
@@ -446,8 +492,7 @@ private fun SettingsRootPage(
                 icon = Icons.Rounded.Bolt,
                 badgeColor = Color(0xFF32ADE6),
                 title = "宿舍水电与网费",
-                value = state.utility.compactSummary(),
-                valueColor = if (state.utility.hasLowBalance) palette.danger else palette.textSecondary,
+                badgeCount = if (state.utilityLowAlertEnabled) lowAlertCount else 0,
                 onClick = { onNavigate(SettingsRoute.UTILITY) }
             )
             IosInsetDivider()
@@ -574,121 +619,162 @@ private fun AccountSettingsContent(
     var mobile by remember(state.credentials) { mutableStateOf(state.credentials.mobile) }
     var smsCode by remember { mutableStateOf("") }
 
-    IosSettingsSection(title = "学校账号登录（教务课表 & 智慧能源水电共用）") {
-        // iOS Segmented Control
-        Row(
+    // Apple Account-style centered header
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (palette.isDark) Color(0x1CFFFFFF) else Color(0x0F000000))
-                .padding(3.dp)
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(palette.accent),
+            contentAlignment = Alignment.Center
         ) {
-            listOf("账号密码", "手机号验证码").forEachIndexed { idx, label ->
-                val selected = loginTab == idx
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) palette.solidCard else Color.Transparent)
-                        .clickable { loginTab = idx }
-                        .padding(vertical = 7.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = label,
-                        fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) palette.textPrimary else palette.textSecondary
-                    )
-                }
+            Icon(
+                imageVector = Icons.Rounded.Person,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(34.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = if (state.credentials.isConfigured) {
+                state.credentials.username.ifBlank { state.credentials.mobile }
+            } else {
+                "登录校园账号"
+            },
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = palette.textPrimary
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "使用学校统一认证账号，一站式同步课表、宿舍水电与校园网",
+            fontSize = 12.sp,
+            color = palette.textSecondary
+        )
+    }
+
+    // iOS Segmented Control
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (palette.isDark) Color(0x1CFFFFFF) else Color(0x0F000000))
+            .padding(3.dp)
+    ) {
+        listOf("账号密码", "手机号验证码").forEachIndexed { idx, label ->
+            val selected = loginTab == idx
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (selected) palette.solidCard else Color.Transparent)
+                    .clickable { loginTab = idx }
+                    .padding(vertical = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) palette.textPrimary else palette.textSecondary
+                )
             }
         }
+    }
 
-        Spacer(modifier = Modifier.height(12.dp))
-
-        if (loginTab == 0) {
-            Text(
-                text = "凭证使用 Android Keystore 加密存储于本机，支持校内直连与外网 WebVPN 自动切换，并同步免密查询宿舍水电。",
-                fontSize = 12.sp,
-                color = palette.textSecondary
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            IosPillTextField(
+    if (loginTab == 0) {
+        // Pure iPhone Settings inset grouped form
+        IosGroupedCard {
+            IosFormRow(
+                label = "学号",
                 value = username,
                 onValueChange = { username = it },
-                placeholder = "学号",
-                singleLine = true
+                placeholder = "请输入学号"
             )
-            Spacer(modifier = Modifier.height(8.dp))
-            IosPillTextField(
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 16.dp),
+                thickness = 0.5.dp,
+                color = palette.separator
+            )
+            IosFormRow(
+                label = "密码",
                 value = password,
                 onValueChange = { password = it },
-                placeholder = if (state.credentials.hasPasswordCredentials) "已加密保存（留空沿用原密码）" else "密码",
-                singleLine = true,
+                placeholder = if (state.credentials.hasPasswordCredentials) "已加密保存（留空沿用）" else "请输入密码",
                 visualTransformation = PasswordVisualTransformation()
             )
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = {
-                        viewModel.saveAccountAndSync(username, password)
-                        password = ""
-                    },
-                    enabled = !state.isSyncing,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    if (state.isSyncing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = Color.White
-                        )
-                    } else {
-                        Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("登录并同步")
-                }
-                OutlinedButton(
-                    onClick = { viewModel.syncNow() },
-                    enabled = !state.isSyncing
-                ) {
-                    Text("立即同步")
-                }
+        }
+
+        Button(
+            onClick = {
+                viewModel.saveAccountAndSync(username, password)
+                password = ""
+            },
+            enabled = !state.isSyncing,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            if (state.isSyncing) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+            } else {
+                Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
             }
-        } else {
-            Text(
-                text = "使用学校统一认证手机号免密登录；若已同时保存学号密码，Token 过期时将自动静默续签。",
-                fontSize = 12.sp,
-                color = palette.textSecondary
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            IosPillTextField(
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("登录并同步", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        }
+    } else {
+        IosGroupedCard {
+            IosFormRow(
+                label = "手机号",
                 value = mobile,
                 onValueChange = { mobile = it.filter { ch -> ch.isDigit() }.take(11) },
-                placeholder = "11 位手机号",
-                singleLine = true
+                placeholder = "11 位手机号"
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 16.dp),
+                thickness = 0.5.dp,
+                color = palette.separator
+            )
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IosPillTextField(
-                    value = smsCode,
-                    onValueChange = { smsCode = it.filter { ch -> ch.isDigit() }.take(8) },
-                    placeholder = "短信验证码",
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
+                Text(
+                    text = "验证码",
+                    fontSize = 15.sp,
+                    color = palette.textPrimary,
+                    modifier = Modifier.width(64.dp)
                 )
-                FilledTonalButton(
+                Box(modifier = Modifier.weight(1f)) {
+                    BasicTextField(
+                        value = smsCode,
+                        onValueChange = { smsCode = it.filter { ch -> ch.isDigit() }.take(8) },
+                        singleLine = true,
+                        textStyle = TextStyle(color = palette.textPrimary, fontSize = 15.sp),
+                        cursorBrush = SolidColor(palette.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                        decorationBox = { inner ->
+                            if (smsCode.isEmpty()) {
+                                Text("短信验证码", color = palette.textTertiary, fontSize = 15.sp)
+                            }
+                            inner()
+                        }
+                    )
+                }
+                TextButton(
                     onClick = { viewModel.sendSmsCode(mobile) },
                     enabled = !state.isSendingSms && state.smsCooldownSeconds == 0 && mobile.length == 11,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                 ) {
                     Text(
                         text = when {
@@ -696,46 +782,118 @@ private fun AccountSettingsContent(
                             state.smsCooldownSeconds > 0 -> "${state.smsCooldownSeconds}s"
                             else -> "获取验证码"
                         },
-                        fontSize = 13.sp
+                        fontSize = 13.sp,
+                        color = palette.accent
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(12.dp))
-            Button(
-                onClick = {
-                    viewModel.loginWithSmsAndSync(mobile, smsCode)
-                    smsCode = ""
-                },
-                enabled = !state.isSyncing && mobile.length == 11 && smsCode.isNotBlank(),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (state.isSyncing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = Color.White
-                    )
-                } else {
-                    Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("验证码登录并同步")
-            }
         }
 
-        if (state.isSyncing && state.syncProgress.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(text = state.syncProgress, fontSize = 12.sp, color = palette.accent)
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-        HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
-        Spacer(modifier = Modifier.height(6.dp))
-        TextButton(
-            onClick = { viewModel.clearCredentialsAndCache() },
-            contentPadding = PaddingValues(0.dp)
+        Button(
+            onClick = {
+                viewModel.loginWithSmsAndSync(mobile, smsCode)
+                smsCode = ""
+            },
+            enabled = !state.isSyncing && mobile.length == 11 && smsCode.isNotBlank(),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
         ) {
-            Text("清除本地登录凭证与课表水电缓存", color = palette.danger, fontSize = 13.sp)
+            if (state.isSyncing) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+            } else {
+                Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("验证码登录并同步", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+
+    if (state.isSyncing && state.syncProgress.isNotEmpty()) {
+        Text(
+            text = state.syncProgress,
+            fontSize = 12.sp,
+            color = palette.accent,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+    }
+
+    // Secondary iOS action group
+    IosGroupedCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = !state.isSyncing) { viewModel.syncNow() }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "立即同步课表与水电",
+                fontSize = 15.sp,
+                color = palette.accent,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        HorizontalDivider(
+            modifier = Modifier.padding(start = 16.dp),
+            thickness = 0.5.dp,
+            color = palette.separator
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { viewModel.clearCredentialsAndCache() }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "退出登录并清除本地缓存",
+                fontSize = 15.sp,
+                color = palette.danger,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
+}
+
+@Composable
+private fun IosFormRow(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    visualTransformation: VisualTransformation = VisualTransformation.None
+) {
+    val palette = LocalGlassPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontSize = 15.sp,
+            color = palette.textPrimary,
+            modifier = Modifier.width(64.dp)
+        )
+        Box(modifier = Modifier.weight(1f)) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                visualTransformation = visualTransformation,
+                textStyle = TextStyle(color = palette.textPrimary, fontSize = 15.sp),
+                cursorBrush = SolidColor(palette.accent),
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { inner ->
+                    if (value.isEmpty()) {
+                        Text(placeholder, color = palette.textTertiary, fontSize = 15.sp)
+                    }
+                    inner()
+                }
+            )
         }
     }
 }
@@ -834,6 +992,14 @@ private fun UtilitySettingsContent(
 
         utility.netFee?.let { nf ->
             Spacer(modifier = Modifier.height(12.dp))
+            val daysLeft = nf.daysUntilExpire()
+            val expireBadgeText = when {
+                nf.expireDate.isNotBlank() && daysLeft != null -> {
+                    if (daysLeft >= 0L) "${nf.expireDate}（剩 ${daysLeft} 天）" else "${nf.expireDate}（已到期）"
+                }
+                nf.expireDate.isNotBlank() -> nf.expireDate
+                else -> "¥${nf.leftMoneyText}"
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -850,7 +1016,13 @@ private fun UtilitySettingsContent(
                         fontWeight = FontWeight.SemiBold,
                         color = palette.textPrimary
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "到期时间：$expireBadgeText",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (nf.isExpiringSoon) palette.danger else palette.accent
+                    )
                     val detail = buildString {
                         if (nf.usedFlowGbText.isNotBlank()) append("本月流量 ${nf.usedFlowGbText}")
                         if (nf.maxOnlineCount > 0) {
@@ -859,24 +1031,85 @@ private fun UtilitySettingsContent(
                         }
                     }
                     if (detail.isNotBlank()) {
-                        Text(text = detail, fontSize = 12.sp, color = palette.textSecondary)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(text = detail, fontSize = 11.sp, color = palette.textSecondary)
                     }
                 }
-                Text(
-                    text = "¥${nf.leftMoneyText}",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (nf.isLowBalance) palette.danger else palette.accent
-                )
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "提示：当水电余量低于 10 度/吨或网费低于 ¥5 时自动标红提醒；你也可以在桌面添加「Drift 宿舍水电」小组件（支持 4×1 / 2×2 自由缩放）。",
+            text = "提示：可在桌面添加「Drift 宿舍水电」小组件（支持 4×1 / 2×2 自由缩放与自动刷新）。",
             fontSize = 12.sp,
             color = palette.textSecondary
         )
+    }
+
+    IosSettingsSection(title = "宿舍余额低价预警") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "低余额自动预警通知",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textPrimary
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "水电余量低于设定阈值或校园网剩 ≤ 2 天到期时推送通知并在设置页标红提醒。",
+                    fontSize = 12.sp,
+                    color = palette.textSecondary
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            IosSwitch(
+                checked = state.utilityLowAlertEnabled,
+                onCheckedChange = { viewModel.setUtilityLowAlertEnabled(it) }
+            )
+        }
+
+        if (state.utilityLowAlertEnabled) {
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "预警阈值（电费度 / 水费吨）",
+                fontSize = 13.sp,
+                color = palette.textSecondary
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (palette.isDark) Color(0x1CFFFFFF) else Color(0x0F000000))
+                    .padding(3.dp)
+            ) {
+                listOf(5f to "5 度/吨", 10f to "10 度/吨", 20f to "20 度/吨").forEach { (th, label) ->
+                    val active = state.utilityLowThreshold.toInt() == th.toInt()
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) palette.solidCard else Color.Transparent)
+                            .clickable { viewModel.setUtilityLowThreshold(th) }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 12.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) palette.textPrimary else palette.textSecondary
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1550,6 +1783,7 @@ private fun IosSettingsBadgeRow(
     title: String,
     value: String = "",
     valueColor: Color = LocalGlassPalette.current.textSecondary,
+    badgeCount: Int = 0,
     onClick: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
@@ -1584,7 +1818,23 @@ private fun IosSettingsBadgeRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        if (value.isNotBlank()) {
+        if (badgeCount > 0) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(palette.danger),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = badgeCount.coerceAtMost(9).toString(),
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        } else if (value.isNotBlank()) {
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = value,

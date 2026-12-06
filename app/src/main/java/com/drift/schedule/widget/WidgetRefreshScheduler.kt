@@ -121,7 +121,9 @@ class DailyAutoSyncWorker(
             runCatching {
                 val syncClient = SchoolSyncClient(credStore, repo)
                 val utilityClient = UtilitySyncClient(credStore, UtilityRepository(context), syncClient)
-                utilityClient.fetchAndCache()
+                utilityClient.fetchAndCache().onSuccess { snapshot ->
+                    ClassAutomationManager.checkAndNotifyLowUtilityBalance(context, snapshot)
+                }
             }
         }
 

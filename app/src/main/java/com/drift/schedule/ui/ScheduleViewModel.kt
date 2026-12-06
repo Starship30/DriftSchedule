@@ -44,6 +44,8 @@ data class ScheduleUiState(
     val notes: CourseNotesSnapshot = CourseNotesSnapshot(),
     val utility: UtilitySnapshot = UtilitySnapshot(),
     val isRefreshingUtility: Boolean = false,
+    val utilityLowAlertEnabled: Boolean = true,
+    val utilityLowThreshold: Float = 10f,
     val selectedDate: LocalDate = LocalDate.now(),
     val credentials: AccountCredentials,
     val remoteJsonUrl: String = "",
@@ -93,6 +95,8 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             cached = repository.loadSchedule(),
             notes = noteRepository.loadAll(),
             utility = utilityRepository.load(),
+            utilityLowAlertEnabled = appPreferences.utilityLowAlertEnabled,
+            utilityLowThreshold = appPreferences.utilityLowThreshold,
             selectedDate = LocalDate.now(),
             credentials = credentialStore.getCredentials(),
             remoteJsonUrl = appPreferences.remoteJsonUrl,
@@ -1059,6 +1063,21 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setUtilityLowAlertEnabled(enabled: Boolean) {
+        appPreferences.utilityLowAlertEnabled = enabled
+        _uiState.update { it.copy(utilityLowAlertEnabled = enabled) }
+        if (enabled) {
+            ClassAutomationManager.checkAndNotifyLowUtilityBalance(getApplication(), _uiState.value.utility)
+        }
+    }
+
+    fun setUtilityLowThreshold(threshold: Float) {
+        appPreferences.utilityLowThreshold = threshold
+        appPreferences.lastUtilityAlertMillis = 0L
+        _uiState.update { it.copy(utilityLowThreshold = threshold) }
+        ClassAutomationManager.checkAndNotifyLowUtilityBalance(getApplication(), _uiState.value.utility)
+    }
+
     fun refreshUtilityBalances(silent: Boolean = false) {
         if (_uiState.value.isRefreshingUtility) return
         if (!credentialStore.getCredentials().isConfigured) {
@@ -1075,9 +1094,10 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                     it.copy(
                         utility = snapshot,
                         isRefreshingUtility = false,
-                        snackbarMessage = if (silent) it.snackbarMessage else "宿舍水电已更新：${snapshot.compactSummary()}"
+                        snackbarMessage = if (silent) it.snackbarMessage else "宿舍水电与网费已更新。"
                     )
                 }
+                ClassAutomationManager.checkAndNotifyLowUtilityBalance(getApplication(), snapshot)
                 WidgetRefreshScheduler.updateAllWidgets(getApplication())
             }.onFailure { err ->
                 _uiState.update {

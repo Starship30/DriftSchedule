@@ -216,17 +216,19 @@ private fun DriftUtilityWidgetContent(
             val allMeters = buildList {
                 addAll(snapshot.meters.take(3))
                 snapshot.netFee?.let { nf ->
+                    val expireDisplay = if (nf.expireDate.length >= 10) nf.expireDate.substring(5, 10) else nf.leftMoneyText
+                    val expireUnit = if (nf.expireDate.length >= 10) "到期" else "元"
                     add(
                         UtilityMeter(
                             areaName = "",
                             roomId = "",
                             eqptId = "netfee",
                             categoryName = nf.planName,
-                            shortLabel = "校园网费",
+                            shortLabel = "校园网",
                             eqptName = nf.planName,
-                            surplus = nf.leftMoney,
-                            surplusText = nf.leftMoneyText,
-                            unit = "元",
+                            surplus = if (nf.isExpiringSoon) 0.0 else 99.0,
+                            surplusText = expireDisplay,
+                            unit = expireUnit,
                             isWater = false
                         )
                     )
