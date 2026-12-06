@@ -197,6 +197,11 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    suspend fun fetchDormAreas(): Result<List<Pair<String, String>>> = utilityClient.fetchPayAreas()
+    suspend fun fetchDormBuildings(areaId: String): Result<List<Pair<String, String>>> = utilityClient.fetchPayBuildings(areaId)
+    suspend fun fetchDormFloors(buildingId: String): Result<List<Pair<String, String>>> = utilityClient.fetchPayFloors(buildingId)
+    suspend fun fetchDormRooms(buildingId: String, floor: String): Result<List<Pair<String, String>>> = utilityClient.fetchPayRooms(buildingId, floor)
+
     fun saveDormSelection(label: String, roomId: String = "") {
         val cleanLabel = label.trim()
         val cleanRoomId = roomId.trim()

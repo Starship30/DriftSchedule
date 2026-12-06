@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -26,9 +28,17 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,6 +69,7 @@ fun LifeScreen(
     val palette = LocalGlassPalette.current
     val context = LocalContext.current
     val utility = state.utility
+    var showRealDormDialog by remember { mutableStateOf(false) }
 
     val lightMeter = utility.meters.firstOrNull { !it.isWater && !it.shortLabel.contains("空调") }
     val acMeter = utility.meters.firstOrNull { !it.isWater && it.shortLabel.contains("空调") }
@@ -119,13 +130,29 @@ fun LifeScreen(
                         letterSpacing = (-0.6).sp
                     )
                     Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = utility.roomLabel.ifBlank { "宿舍水电与校园网" },
-                        color = palette.textSecondary,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = state.customDormLabel.ifBlank { utility.roomLabel }.ifBlank { "宿舍水电与校园网" },
+                            color = palette.textSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (utility.meters.isEmpty() || state.selectedDormRoomId.isNotBlank()) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (state.selectedDormRoomId.isNotBlank()) "重选宿舍" else "绑定宿舍",
+                                color = palette.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { showRealDormDialog = true }
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
                 IconButton(
                     onClick = { viewModel.refreshUtilityBalances(silent = false) },
@@ -303,6 +330,23 @@ fun LifeScreen(
                 }
 
                 // Quick Action: Launch WeChat (校园e码通)
+                if (utility.meters.isEmpty() && state.credentials.isConfigured) {
+                    OutlinedButton(
+                        onClick = { showRealDormDialog = true },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                    ) {
+                        Text(
+                            text = "账号未自动绑定？点击选择真实宿舍",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.accent
+                        )
+                    }
+                }
+
                 Button(
                     onClick = {
                         val launchIntent = context.packageManager.getLaunchIntentForPackage("com.tencent.mm")
@@ -337,6 +381,221 @@ fun LifeScreen(
             }
         }
     }
+
+    if (showRealDormDialog) {
+        RealDormTreePickerDialog(
+            viewModel = viewModel,
+            onDismiss = { showRealDormDialog = false },
+            onSelected = { label, roomIdsCsv ->
+                viewModel.saveDormSelection(label, roomIdsCsv)
+                showRealDormDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun RealDormTreePickerDialog(
+    viewModel: ScheduleViewModel,
+    onDismiss: () -> Unit,
+    onSelected: (label: String, roomIdsCsv: String) -> Unit
+) {
+    val palette = LocalGlassPalette.current
+    var step by remember { mutableIntStateOf(0) } // 0=区域, 1=楼栋, 2=楼层, 3=宿舍
+    var loading by remember { mutableStateOf(true) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    var areas by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var buildings by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var floors by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var rooms by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+
+    var chosenArea by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var chosenBldg by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var chosenFloor by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    LaunchedEffect(Unit) {
+        loading = true
+        errorMsg = null
+        viewModel.fetchDormAreas()
+            .onSuccess { areas = it }
+            .onFailure { errorMsg = it.message ?: "读取学校区域列表失败" }
+        loading = false
+    }
+
+    LaunchedEffect(chosenArea) {
+        val area = chosenArea ?: return@LaunchedEffect
+        loading = true
+        errorMsg = null
+        viewModel.fetchDormBuildings(area.first)
+            .onSuccess { buildings = it }
+            .onFailure { errorMsg = it.message ?: "读取楼栋列表失败" }
+        loading = false
+    }
+
+    LaunchedEffect(chosenBldg) {
+        val bldg = chosenBldg ?: return@LaunchedEffect
+        loading = true
+        errorMsg = null
+        viewModel.fetchDormFloors(bldg.first)
+            .onSuccess { floors = it }
+            .onFailure { errorMsg = it.message ?: "读取楼层列表失败" }
+        loading = false
+    }
+
+    LaunchedEffect(chosenFloor) {
+        val bldg = chosenBldg ?: return@LaunchedEffect
+        val floor = chosenFloor ?: return@LaunchedEffect
+        loading = true
+        errorMsg = null
+        viewModel.fetchDormRooms(bldg.first, floor.first)
+            .onSuccess { rooms = it }
+            .onFailure { errorMsg = it.message ?: "读取宿舍列表失败" }
+        loading = false
+    }
+
+    val stepTitle = when (step) {
+        0 -> "选择区域（1/4）"
+        1 -> "选择楼栋（2/4）"
+        2 -> "选择楼层（3/4）"
+        else -> "选择宿舍（4/4）"
+    }
+    val breadcrumb = listOfNotNull(chosenArea?.second, chosenBldg?.second, chosenFloor?.second)
+        .joinToString(" · ")
+
+    val currentList: List<Pair<String, String>> = when (step) {
+        0 -> areas
+        1 -> buildings
+        2 -> floors
+        else -> rooms.filterNot { it.second.endsWith("空调") }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.solidCard,
+        titleContentColor = palette.textPrimary,
+        textContentColor = palette.textSecondary,
+        title = {
+            Column {
+                Text(text = stepTitle, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                if (breadcrumb.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(text = breadcrumb, fontSize = 12.sp, color = palette.accent)
+                }
+            }
+        },
+        text = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(280.dp)
+            ) {
+                when {
+                    loading -> {
+                        CircularProgressIndicator(
+                            color = palette.accent,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
+                    errorMsg != null -> {
+                        Text(
+                            text = errorMsg!!,
+                            color = palette.danger,
+                            fontSize = 13.sp,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
+                    currentList.isEmpty() -> {
+                        Text(
+                            text = "暂无可选数据",
+                            color = palette.textSecondary,
+                            fontSize = 13.sp,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
+                    else -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            currentList.forEachIndexed { idx, item ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            when (step) {
+                                                0 -> {
+                                                    chosenArea = item
+                                                    chosenBldg = null
+                                                    chosenFloor = null
+                                                    step = 1
+                                                }
+                                                1 -> {
+                                                    chosenBldg = item
+                                                    chosenFloor = null
+                                                    step = 2
+                                                }
+                                                2 -> {
+                                                    chosenFloor = item
+                                                    step = 3
+                                                }
+                                                else -> {
+                                                    val baseName = item.second.removeSuffix("空调").trim()
+                                                    val acPartner = rooms.firstOrNull {
+                                                        it.first != item.first &&
+                                                            (it.second == "${baseName}空调" || it.second == baseName)
+                                                    }
+                                                    val combinedIds = listOfNotNull(item.first, acPartner?.first)
+                                                        .distinct()
+                                                        .joinToString(",")
+                                                    val fullLabel = listOfNotNull(
+                                                        chosenArea?.second,
+                                                        chosenBldg?.second,
+                                                        baseName
+                                                    ).joinToString(" · ")
+                                                    onSelected(fullLabel, combinedIds)
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = item.second,
+                                        color = palette.textPrimary,
+                                        fontSize = 15.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(
+                                        imageVector = IosIcons.ChevronRight,
+                                        contentDescription = null,
+                                        tint = palette.textTertiary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                if (idx < currentList.lastIndex) {
+                                    HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (step > 0) {
+                TextButton(onClick = { step -= 1 }) {
+                    Text("上一步", color = palette.accent)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = palette.textSecondary)
+            }
+        }
+    )
 }
 
 @Composable

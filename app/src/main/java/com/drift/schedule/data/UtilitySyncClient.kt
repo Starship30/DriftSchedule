@@ -93,8 +93,102 @@ class UtilitySyncClient(
         val availableRooms: List<DormRoomOption>
     )
 
+    @Volatile
+    private var cachedScaToken: String = ""
+
+    @Volatile
+    private var cachedUseWebVpn: Boolean = false
+
+    private suspend fun ensureZhnySession(): Pair<String, Boolean> {
+        if (cachedScaToken.isNotBlank()) return cachedScaToken to cachedUseWebVpn
+        val idToken = schoolSyncClient.ensureValidIdToken().getOrElse { err ->
+            throw IllegalStateException(err.message ?: "请先登录学校账号。")
+        }
+        val pair = exchangeScaToken(idToken)
+        cachedScaToken = pair.first
+        cachedUseWebVpn = pair.second
+        return pair
+    }
+
+    suspend fun fetchPayAreas(): Result<List<Pair<String, String>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (scaToken, useWebVpn) = ensureZhnySession()
+            val raw = postZhnyJson("/se/baseInfo/getAllPayAreaInfo", "{}", scaToken, useWebVpn)
+            val json = JSONObject(raw)
+            if (json.optInt("errcode", 0) != 1) throw IllegalStateException(json.optString("errmsg", "获取区域失败"))
+            val arr = json.optJSONArray("value") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.opt("area_id")?.toString().orEmpty().trim()
+                    val name = o.optString("area_name", "").trim()
+                    if (id.isNotEmpty() && name.isNotEmpty()) add(id to name)
+                }
+            }
+        }
+    }
+
+    suspend fun fetchPayBuildings(areaId: String): Result<List<Pair<String, String>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (scaToken, useWebVpn) = ensureZhnySession()
+            val body = JSONObject().put("area_id", areaId).toString()
+            val raw = postZhnyJson("/se/baseInfo/getAllPayBuildingInfoByAreaId", body, scaToken, useWebVpn)
+            val json = JSONObject(raw)
+            if (json.optInt("errcode", 0) != 1) throw IllegalStateException(json.optString("errmsg", "获取楼栋失败"))
+            val arr = json.optJSONArray("value") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.opt("building_id")?.toString().orEmpty().trim()
+                    val name = o.optString("building_name", "").trim()
+                    if (id.isNotEmpty() && name.isNotEmpty()) add(id to name)
+                }
+            }
+        }
+    }
+
+    suspend fun fetchPayFloors(buildingId: String): Result<List<Pair<String, String>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (scaToken, useWebVpn) = ensureZhnySession()
+            val body = JSONObject().put("b_area", "").put("building_id", buildingId).toString()
+            val raw = postZhnyJson("/se/baseInfo/getAllFloorInfoByBuildingIdAndBArea", body, scaToken, useWebVpn)
+            val json = JSONObject(raw)
+            if (json.optInt("errcode", 0) != 1) throw IllegalStateException(json.optString("errmsg", "获取楼层失败"))
+            val arr = json.optJSONArray("value") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.opt("floor")?.toString().orEmpty().trim()
+                    val name = o.optString("floor_name", "").trim().ifBlank { "${id}层" }
+                    if (id.isNotEmpty()) add(id to name)
+                }
+            }
+        }
+    }
+
+    suspend fun fetchPayRooms(buildingId: String, floor: String): Result<List<Pair<String, String>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (scaToken, useWebVpn) = ensureZhnySession()
+            val body = JSONObject().put("b_area", "").put("building_id", buildingId).put("floor", floor).toString()
+            val raw = postZhnyJson("/cpp/roomTransferApply/getAllRoomInfoByBuildingIdAndBAreaAndFloor", body, scaToken, useWebVpn)
+            val json = JSONObject(raw)
+            if (json.optInt("errcode", 0) != 1) throw IllegalStateException(json.optString("errmsg", "获取宿舍失败"))
+            val arr = json.optJSONArray("value") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.opt("room_id")?.toString().orEmpty().trim()
+                    val name = o.optString("room_name", "").trim()
+                    if (id.isNotEmpty() && name.isNotEmpty()) add(id to name)
+                }
+            }
+        }
+    }
+
     private fun fetchZhnyUtility(idToken: String, userNumber: String): ZhnyFetchResult {
         val (scaToken, useWebVpn) = exchangeScaToken(idToken)
+        cachedScaToken = scaToken
+        cachedUseWebVpn = useWebVpn
 
         val roomsBody = JSONObject().apply {
             put("user_number", userNumber)
@@ -130,9 +224,17 @@ class UtilitySyncClient(
             }
             if (primaryRoomName.isBlank() && rname.isNotBlank()) primaryRoomName = rname
         }
-        val queryRoomIds = discoveredRooms.keys.toList()
+        val savedRoomIds = utilityRepository.selectedDormRoomId
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val queryRoomIds = when {
+            discoveredRooms.isNotEmpty() -> discoveredRooms.keys.toList()
+            savedRoomIds.isNotEmpty() -> savedRoomIds
+            else -> emptyList()
+        }
         if (queryRoomIds.isEmpty()) {
-            throw IllegalStateException("当前账号未绑定宿舍水电表。")
+            throw IllegalStateException("当前账号未绑定宿舍水电表，可在「生活」页选择宿舍绑定。")
         }
 
         val balBody = JSONObject().apply {
