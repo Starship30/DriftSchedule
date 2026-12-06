@@ -130,14 +130,9 @@ class UtilitySyncClient(
             }
             if (primaryRoomName.isBlank() && rname.isNotBlank()) primaryRoomName = rname
         }
-        val savedRoomId = utilityRepository.selectedDormRoomId
-        val queryRoomIds = when {
-            savedRoomId.isNotBlank() && (discoveredRooms.isEmpty() || discoveredRooms.containsKey(savedRoomId)) -> listOf(savedRoomId)
-            discoveredRooms.isNotEmpty() -> discoveredRooms.keys.toList()
-            else -> emptyList()
-        }
+        val queryRoomIds = discoveredRooms.keys.toList()
         if (queryRoomIds.isEmpty()) {
-            throw IllegalStateException("当前账号未绑定宿舍水电表，可在生活页手动设置宿舍。")
+            throw IllegalStateException("当前账号未绑定宿舍水电表。")
         }
 
         val balBody = JSONObject().apply {
@@ -455,7 +450,11 @@ class UtilitySyncClient(
     }
 
     private fun extractScaTokenFromBody(body: String): String {
-        val trimmed = body.trim()
+        val normalized = body
+            .replace("&quot;", "\"")
+            .replace("&#34;", "\"")
+            .replace("&apos;", "'")
+        val trimmed = normalized.trim()
         if (trimmed.startsWith("{")) {
             val json = runCatching { JSONObject(trimmed) }.getOrNull()
             if (json != null) {
@@ -467,9 +466,9 @@ class UtilitySyncClient(
                 if (direct.length >= 12) return direct
             }
         }
-        val cookieMatch = Regex("""sca\.token['"\s:=]+([A-Za-z0-9._\-]{12,})""").find(body)
+        val cookieMatch = Regex("""sca\.token['"\s:=]+([A-Za-z0-9._\-]{12,})""").find(normalized)
         if (cookieMatch != null) return cookieMatch.groupValues[1]
-        val tokenMatch = Regex("""["']token["']\s*[:=]\s*["']([A-Za-z0-9._\-]{16,})["']""").find(body)
+        val tokenMatch = Regex("""["']token["']\s*[:=]\s*["']([A-Za-z0-9._\-]{16,})["']""").find(normalized)
         if (tokenMatch != null) return tokenMatch.groupValues[1]
         return ""
     }
