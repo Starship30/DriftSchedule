@@ -213,7 +213,27 @@ private fun DriftUtilityWidgetContent(
 
             Spacer(modifier = GlanceModifier.height(if (isCompactHeight) 4.dp else 8.dp))
 
-            if (!snapshot.hasData) {
+            val allMeters = buildList {
+                addAll(snapshot.meters.take(3))
+                snapshot.netFee?.let { nf ->
+                    add(
+                        UtilityMeter(
+                            areaName = "",
+                            roomId = "",
+                            eqptId = "netfee",
+                            categoryName = nf.planName,
+                            shortLabel = "校园网费",
+                            eqptName = nf.planName,
+                            surplus = nf.leftMoney,
+                            surplusText = nf.leftMoneyText,
+                            unit = "元",
+                            isWater = false
+                        )
+                    )
+                }
+            }
+
+            if (allMeters.isEmpty()) {
                 Box(
                     modifier = GlanceModifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
@@ -234,8 +254,8 @@ private fun DriftUtilityWidgetContent(
                         .defaultWeight(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    snapshot.meters.take(3).forEachIndexed { idx, meter ->
-                        if (idx > 0) Spacer(modifier = GlanceModifier.width(6.dp))
+                    allMeters.take(4).forEachIndexed { idx, meter ->
+                        if (idx > 0) Spacer(modifier = GlanceModifier.width(5.dp))
                         WideMeterTile(
                             meter = meter,
                             compact = isCompactHeight,
@@ -250,8 +270,8 @@ private fun DriftUtilityWidgetContent(
                         .defaultWeight(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    snapshot.meters.take(3).forEachIndexed { idx, meter ->
-                        if (idx > 0) Spacer(modifier = GlanceModifier.height(4.dp))
+                    allMeters.take(4).forEachIndexed { idx, meter ->
+                        if (idx > 0) Spacer(modifier = GlanceModifier.height(3.dp))
                         CompactMeterRow(meter = meter)
                     }
                 }

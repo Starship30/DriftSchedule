@@ -25,16 +25,29 @@ data class UtilityMeter(
     }
 }
 
+data class NetFeeInfo(
+    val leftMoney: Double = 0.0,
+    val leftMoneyText: String = "0.00",
+    val planName: String = "",
+    val usedFlowGbText: String = "",
+    val onlineCount: Int = 0,
+    val maxOnlineCount: Int = 0
+) {
+    val isLowBalance: Boolean
+        get() = leftMoney < 5.0
+}
+
 data class UtilitySnapshot(
     val roomLabel: String = "",
     val meters: List<UtilityMeter> = emptyList(),
+    val netFee: NetFeeInfo? = null,
     val updatedAtMillis: Long = 0L
 ) {
-    val hasData: Boolean get() = meters.isNotEmpty()
-    val hasLowBalance: Boolean get() = meters.any { it.isLowBalance }
+    val hasData: Boolean get() = meters.isNotEmpty() || netFee != null
+    val hasLowBalance: Boolean get() = meters.any { it.isLowBalance } || (netFee?.isLowBalance == true)
 
     fun compactSummary(): String {
-        if (meters.isEmpty()) return "未获取"
+        if (!hasData) return "未获取"
         val water = meters.firstOrNull { it.isWater }
         val elec = meters.filter { !it.isWater }
         val parts = mutableListOf<String>()
@@ -43,6 +56,9 @@ data class UtilitySnapshot(
         }
         if (water != null) {
             parts.add("水${water.surplusText}吨")
+        }
+        if (netFee != null) {
+            parts.add("网¥${netFee.leftMoneyText}")
         }
         return parts.joinToString(" · ").ifBlank { "${meters.size}项表具" }
     }
@@ -79,7 +95,21 @@ class UtilityRepository(context: Context) {
                     )
                 }
             }
-            UtilitySnapshot(roomLabel = roomLabel, meters = meters, updatedAtMillis = updatedAt)
+            val netObj = root.optJSONObject("netFee")
+            val netFee = if (netObj != null) {
+                val lmText = netObj.optString("leftMoneyText", "0.00")
+                NetFeeInfo(
+                    leftMoney = netObj.optDouble("leftMoney", lmText.toDoubleOrNull() ?: 0.0),
+                    leftMoneyText = lmText,
+                    planName = netObj.optString("planName", ""),
+                    usedFlowGbText = netObj.optString("usedFlowGbText", ""),
+                    onlineCount = netObj.optInt("onlineCount", 0),
+                    maxOnlineCount = netObj.optInt("maxOnlineCount", 0)
+                )
+            } else {
+                null
+            }
+            UtilitySnapshot(roomLabel = roomLabel, meters = meters, netFee = netFee, updatedAtMillis = updatedAt)
         }.getOrDefault(UtilitySnapshot())
     }
 
@@ -106,6 +136,19 @@ class UtilityRepository(context: Context) {
                 put("roomLabel", snapshot.roomLabel)
                 put("updatedAtMillis", snapshot.updatedAtMillis)
                 put("meters", arr)
+                snapshot.netFee?.let { nf ->
+                    put(
+                        "netFee",
+                        JSONObject().apply {
+                            put("leftMoney", nf.leftMoney)
+                            put("leftMoneyText", nf.leftMoneyText)
+                            put("planName", nf.planName)
+                            put("usedFlowGbText", nf.usedFlowGbText)
+                            put("onlineCount", nf.onlineCount)
+                            put("maxOnlineCount", nf.maxOnlineCount)
+                        }
+                    )
+                }
             }
             val tmp = File(cacheFile.parentFile, "$CACHE_FILE_NAME.tmp")
             tmp.writeText(root.toString(), Charsets.UTF_8)

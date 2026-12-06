@@ -15,8 +15,8 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 /**
- * Fetches live dormitory water & electricity balances from the school Smart Energy platform
- * (`zhny.hstc.edu.cn`) by reusing the existing CAS `idToken` (no extra login required).
+ * Fetches live dormitory water & electricity balances (`zhny.hstc.edu.cn`)
+ * AND campus network fee / usage (`drcom.hstc.edu.cn`) by reusing the existing CAS `idToken`.
  */
 class UtilitySyncClient(
     private val credentialStore: CredentialStore,
@@ -38,136 +38,232 @@ class UtilitySyncClient(
                 throw IllegalStateException(err.message ?: "请先登录学校账号。")
             }
             val userNumber = resolveStudentNumber(idToken)
-            if (userNumber.isBlank()) {
-                throw IllegalStateException("无法从当前登录凭证解析学号，请重新登录。")
-            }
+            val existing = utilityRepository.load()
 
-            // Step 1: Exchange CAS idToken via 302 redirects to obtain `sca.token` from zhny.hstc.edu.cn
-            val scaToken = exchangeScaToken(idToken)
+            var zhnyError: Throwable? = null
+            var drcomError: Throwable? = null
 
-            // Step 2: Auto-query all bound dormitory & AC rooms for this student
-            val roomsBody = JSONObject().apply {
-                put("user_number", userNumber)
-                put("isHaveAir", true)
-            }.toString()
-            val roomsRaw = postZhnyJson(
-                url = "$ZHNY_HOST/cpp/payRecordStudentMobile/getRoomAndStudentDatas",
-                jsonBody = roomsBody,
-                scaToken = scaToken
-            )
-            val roomsJson = JSONObject(roomsRaw)
-            if (roomsJson.optInt("errcode", 0) != 1) {
-                val msg = roomsJson.optString("errmsg", "获取绑定宿舍信息失败")
+            val zhnyResult = runCatching {
+                if (userNumber.isBlank()) throw IllegalStateException("无法解析学号")
+                fetchZhnyUtility(idToken, userNumber)
+            }.onFailure { zhnyError = it }.getOrNull()
+
+            val netFeeResult = runCatching {
+                fetchDrcomNetFee(idToken)
+            }.onFailure { drcomError = it }.getOrNull()
+
+            if (zhnyResult == null && netFeeResult == null) {
+                val msg = zhnyError?.message ?: drcomError?.message ?: "获取水电与网费失败。"
                 throw IllegalStateException(msg)
-            }
-            val roomsArr = roomsJson.optJSONArray("data") ?: JSONArray()
-            val roomIds = mutableListOf<String>()
-            var primaryRoomName = ""
-            for (i in 0 until roomsArr.length()) {
-                val item = roomsArr.optJSONObject(i) ?: continue
-                val rid = item.opt("room_id")?.toString().orEmpty().trim()
-                if (rid.isNotEmpty() && rid != "null") {
-                    roomIds.add(rid)
-                }
-                val rname = item.optString("room_name", "").trim()
-                if (primaryRoomName.isBlank() && rname.isNotBlank()) {
-                    primaryRoomName = rname
-                }
-            }
-            if (roomIds.isEmpty()) {
-                throw IllegalStateException("当前账号未绑定宿舍水电表。")
-            }
-
-            // Step 3: Fetch live balances for all bound rooms in one call
-            val balBody = JSONObject().apply {
-                put("roomId", roomIds.joinToString(","))
-                put("state", 1)
-            }.toString()
-            val balRaw = postZhnyJson(
-                url = "$ZHNY_HOST/cpp/payRecordMobile/getWaterUserInfoByOpenIdDatas",
-                jsonBody = balBody,
-                scaToken = scaToken
-            )
-            val balJson = JSONObject(balRaw)
-            if (balJson.optInt("errcode", 0) != 1) {
-                val msg = balJson.optString("errmsg", "获取水电余额失败")
-                throw IllegalStateException(msg)
-            }
-            val dataArr = balJson.optJSONArray("data") ?: JSONArray()
-            val meters = mutableListOf<UtilityMeter>()
-            var areaPrefix = ""
-
-            for (i in 0 until dataArr.length()) {
-                val item = dataArr.optJSONObject(i) ?: continue
-                val area = item.optString("area_name", "").trim()
-                if (areaPrefix.isBlank() && area.isNotBlank()) areaPrefix = area
-
-                val category = item.optString("category_name", "").trim()
-                val eqptName = item.optString("eqpt_name", "").trim()
-                val catId = item.optString("category_id", "").trim()
-                val isWater = category.contains("水") || catId.startsWith("002") || eqptName.contains("水表")
-                val unit = if (isWater) "吨" else "度"
-                val shortLabel = when {
-                    isWater -> "生活用水"
-                    category.contains("空调") || eqptName.contains("空调") -> "空调电费"
-                    category.contains("照明") || category.contains("插座") -> "照明插座"
-                    category.isNotBlank() -> category.take(4)
-                    else -> "宿舍用电"
-                }
-
-                val rawSurplus = item.optString("surplus_data", "0.00").trim()
-                val surplusVal = rawSurplus.toDoubleOrNull() ?: 0.0
-                val formatted = String.format("%.2f", surplusVal)
-
-                meters.add(
-                    UtilityMeter(
-                        areaName = area,
-                        roomId = item.opt("room_id")?.toString().orEmpty(),
-                        eqptId = item.opt("eqpt_id")?.toString().orEmpty(),
-                        categoryName = category,
-                        shortLabel = shortLabel,
-                        eqptName = eqptName,
-                        surplus = surplusVal,
-                        surplusText = formatted,
-                        unit = unit,
-                        isWater = isWater
-                    )
-                )
-            }
-
-            // Sort consistently: 照明插座 -> 空调电费 -> 生活用水
-            val sortedMeters = meters.sortedBy {
-                when {
-                    !it.isWater && !it.shortLabel.contains("空调") -> 0
-                    !it.isWater -> 1
-                    else -> 2
-                }
-            }
-
-            val roomLabel = buildString {
-                if (areaPrefix.isNotBlank()) append(areaPrefix)
-                if (primaryRoomName.isNotBlank()) {
-                    if (isNotEmpty()) append(" · ")
-                    append(primaryRoomName)
-                }
             }
 
             val snapshot = UtilitySnapshot(
-                roomLabel = roomLabel.ifBlank { "宿舍水电" },
-                meters = sortedMeters,
+                roomLabel = zhnyResult?.first?.ifBlank { existing.roomLabel } ?: existing.roomLabel,
+                meters = zhnyResult?.second ?: existing.meters,
+                netFee = netFeeResult ?: existing.netFee,
                 updatedAtMillis = System.currentTimeMillis()
             )
             utilityRepository.save(snapshot)
             snapshot
         }.recoverCatching { err ->
             val friendly = when (err) {
-                is SocketTimeoutException -> "智慧能源平台连接超时，请稍后重试。"
-                is UnknownHostException -> "无法解析智慧能源域名，请检查网络连接。"
-                is IOException -> "水电网络请求失败：${err.message ?: "请检查网络"}"
-                else -> err.message ?: "获取水电余额失败。"
+                is SocketTimeoutException -> "校园生活服务连接超时，请稍后重试。"
+                is UnknownHostException -> "无法解析校园服务域名，请检查网络连接。"
+                is IOException -> "水电网费网络请求失败：${err.message ?: "请检查网络"}"
+                else -> err.message ?: "获取水电网费失败。"
             }
             throw IllegalStateException(friendly, err)
         }
+    }
+
+    private fun fetchZhnyUtility(idToken: String, userNumber: String): Pair<String, List<UtilityMeter>> {
+        val scaToken = exchangeScaToken(idToken)
+
+        val roomsBody = JSONObject().apply {
+            put("user_number", userNumber)
+            put("isHaveAir", true)
+        }.toString()
+        val roomsRaw = postZhnyJson(
+            url = "$ZHNY_HOST/cpp/payRecordStudentMobile/getRoomAndStudentDatas",
+            jsonBody = roomsBody,
+            scaToken = scaToken
+        )
+        val roomsJson = JSONObject(roomsRaw)
+        if (roomsJson.optInt("errcode", 0) != 1) {
+            throw IllegalStateException(roomsJson.optString("errmsg", "获取绑定宿舍信息失败"))
+        }
+        val roomsArr = roomsJson.optJSONArray("data") ?: JSONArray()
+        val roomIds = mutableListOf<String>()
+        var primaryRoomName = ""
+        for (i in 0 until roomsArr.length()) {
+            val item = roomsArr.optJSONObject(i) ?: continue
+            val rid = item.opt("room_id")?.toString().orEmpty().trim()
+            if (rid.isNotEmpty() && rid != "null") roomIds.add(rid)
+            val rname = item.optString("room_name", "").trim()
+            if (primaryRoomName.isBlank() && rname.isNotBlank()) primaryRoomName = rname
+        }
+        if (roomIds.isEmpty()) {
+            throw IllegalStateException("当前账号未绑定宿舍水电表。")
+        }
+
+        val balBody = JSONObject().apply {
+            put("roomId", roomIds.joinToString(","))
+            put("state", 1)
+        }.toString()
+        val balRaw = postZhnyJson(
+            url = "$ZHNY_HOST/cpp/payRecordMobile/getWaterUserInfoByOpenIdDatas",
+            jsonBody = balBody,
+            scaToken = scaToken
+        )
+        val balJson = JSONObject(balRaw)
+        if (balJson.optInt("errcode", 0) != 1) {
+            throw IllegalStateException(balJson.optString("errmsg", "获取水电余额失败"))
+        }
+        val dataArr = balJson.optJSONArray("data") ?: JSONArray()
+        val meters = mutableListOf<UtilityMeter>()
+        var areaPrefix = ""
+
+        for (i in 0 until dataArr.length()) {
+            val item = dataArr.optJSONObject(i) ?: continue
+            val area = item.optString("area_name", "").trim()
+            if (areaPrefix.isBlank() && area.isNotBlank()) areaPrefix = area
+
+            val category = item.optString("category_name", "").trim()
+            val eqptName = item.optString("eqpt_name", "").trim()
+            val catId = item.optString("category_id", "").trim()
+            val isWater = category.contains("水") || catId.startsWith("002") || eqptName.contains("水表")
+            val unit = if (isWater) "吨" else "度"
+            val shortLabel = when {
+                isWater -> "生活用水"
+                category.contains("空调") || eqptName.contains("空调") -> "空调电费"
+                category.contains("照明") || category.contains("插座") -> "照明插座"
+                category.isNotBlank() -> category.take(4)
+                else -> "宿舍用电"
+            }
+
+            val rawSurplus = item.optString("surplus_data", "0.00").trim()
+            val surplusVal = rawSurplus.toDoubleOrNull() ?: 0.0
+            meters.add(
+                UtilityMeter(
+                    areaName = area,
+                    roomId = item.opt("room_id")?.toString().orEmpty(),
+                    eqptId = item.opt("eqpt_id")?.toString().orEmpty(),
+                    categoryName = category,
+                    shortLabel = shortLabel,
+                    eqptName = eqptName,
+                    surplus = surplusVal,
+                    surplusText = String.format("%.2f", surplusVal),
+                    unit = unit,
+                    isWater = isWater
+                )
+            )
+        }
+
+        val sortedMeters = meters.sortedBy {
+            when {
+                !it.isWater && !it.shortLabel.contains("空调") -> 0
+                !it.isWater -> 1
+                else -> 2
+            }
+        }
+        val roomLabel = buildString {
+            if (areaPrefix.isNotBlank()) append(areaPrefix)
+            if (primaryRoomName.isNotBlank()) {
+                if (isNotEmpty()) append(" · ")
+                append(primaryRoomName)
+            }
+        }
+        return roomLabel.ifBlank { "宿舍水电" } to sortedMeters
+    }
+
+    private fun fetchDrcomNetFee(idToken: String): NetFeeInfo {
+        var jsessionId = ""
+
+        // Step 1: Touch Dr.COM sso_login to initialize JSESSIONID
+        val initReq = Request.Builder()
+            .url("$DRCOM_HOST/Self/sso_login")
+            .header("User-Agent", USER_AGENT)
+            .get()
+            .build()
+        client.newCall(initReq).execute().use { resp ->
+            jsessionId = extractCookieValue(resp.headers("Set-Cookie"), "JSESSIONID").ifBlank { jsessionId }
+            SyncDiagnosticLog.log("DrCOM", "init sso_login -> HTTP ${resp.code}")
+        }
+
+        // Step 2: Obtain CAS ST ticket for Dr.COM using existing idToken
+        val serviceEncoded = URLEncoder.encode("$DRCOM_HOST/Self/sso_login", "UTF-8")
+        var currentUrl = "$CAS_HOST/cas/login?idToken=${URLEncoder.encode(idToken, "UTF-8")}&service=$serviceEncoded"
+        var dashboardHtml = ""
+
+        var hop = 0
+        var keepGoing = true
+        while (hop < 6 && keepGoing) {
+            val reqBuilder = Request.Builder()
+                .url(currentUrl)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("User-Agent", USER_AGENT)
+                .get()
+            if (currentUrl.startsWith(DRCOM_HOST) && jsessionId.isNotEmpty()) {
+                reqBuilder.header("Cookie", "JSESSIONID=$jsessionId")
+            }
+
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                val newJsid = extractCookieValue(resp.headers("Set-Cookie"), "JSESSIONID")
+                if (newJsid.isNotBlank()) jsessionId = newJsid
+                val location = resp.header("Location").orEmpty().trim()
+                SyncDiagnosticLog.log(
+                    "DrCOM",
+                    "hop=$hop HTTP ${resp.code} loc=${SyncDiagnosticLog.sanitizeUrl(location)}"
+                )
+
+                if (resp.code in 300..399 && location.isNotEmpty()) {
+                    var nextUrl = when {
+                        location.startsWith("http://") || location.startsWith("https://") -> location
+                        location.startsWith("/") -> {
+                            val origin = if (currentUrl.startsWith(CAS_HOST)) CAS_HOST else DRCOM_HOST
+                            "$origin$location"
+                        }
+                        else -> location
+                    }
+                    // Upgrade http://drcom.hstc.edu.cn -> https://drcom.hstc.edu.cn
+                    if (nextUrl.startsWith("http://drcom.hstc.edu.cn")) {
+                        nextUrl = nextUrl.replaceFirst("http://", "https://")
+                    }
+                    currentUrl = nextUrl
+                } else if (resp.code == 200 && currentUrl.contains("/Self/dashboard")) {
+                    dashboardHtml = resp.body?.string().orEmpty()
+                    keepGoing = false
+                } else {
+                    keepGoing = false
+                }
+            }
+            hop++
+        }
+
+        if (dashboardHtml.isBlank()) {
+            throw IllegalStateException("未能读取校园网自助面板，请确认处于可访问 drcom.hstc.edu.cn 的网络环境。")
+        }
+
+        val leftMoney = REGEX_LEFT_MONEY.find(dashboardHtml)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+        val useFlowMb = REGEX_USE_FLOW.find(dashboardHtml)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+        val planName = REGEX_PLAN_NAME.find(dashboardHtml)?.groupValues?.getOrNull(1).orEmpty().trim()
+        val ipCount = REGEX_IP_COUNT.find(dashboardHtml)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val ipMaxCount = REGEX_IP_MAX_COUNT.find(dashboardHtml)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+
+        val usedFlowGb = if (useFlowMb >= 1024.0) {
+            String.format("%.1f GB", useFlowMb / 1024.0)
+        } else {
+            String.format("%.0f MB", useFlowMb)
+        }
+
+        return NetFeeInfo(
+            leftMoney = leftMoney,
+            leftMoneyText = String.format("%.2f", leftMoney),
+            planName = planName.ifBlank { "校园宽带" },
+            usedFlowGbText = usedFlowGb,
+            onlineCount = ipCount,
+            maxOnlineCount = ipMaxCount
+        )
     }
 
     private fun exchangeScaToken(idToken: String): String {
@@ -176,7 +272,9 @@ class UtilitySyncClient(
         var scaToken = ""
         var jsessionId = ""
 
-        for (hop in 0 until 6) {
+        var hop = 0
+        var keepGoing = true
+        while (hop < 6 && keepGoing) {
             val reqBuilder = Request.Builder()
                 .url(currentUrl)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -188,24 +286,19 @@ class UtilitySyncClient(
             }
 
             client.newCall(reqBuilder.build()).execute().use { resp ->
-                for (sc in resp.headers("Set-Cookie")) {
-                    val pair = sc.substringBefore(";").trim()
-                    when {
-                        pair.startsWith("sca.token=") -> {
-                            val v = pair.removePrefix("sca.token=").trim()
-                            if (v.isNotEmpty()) scaToken = v
-                        }
-                        pair.startsWith("JSESSIONID=") -> {
-                            val v = pair.removePrefix("JSESSIONID=").trim()
-                            if (v.isNotEmpty()) jsessionId = v
-                        }
-                    }
-                }
-                if (scaToken.isNotEmpty()) {
-                    return scaToken
-                }
+                val foundSca = extractCookieValue(resp.headers("Set-Cookie"), "sca.token")
+                if (foundSca.isNotBlank()) scaToken = foundSca
+                val foundJsid = extractCookieValue(resp.headers("Set-Cookie"), "JSESSIONID")
+                if (foundJsid.isNotBlank()) jsessionId = foundJsid
+
                 val location = resp.header("Location").orEmpty().trim()
-                if (resp.code in 300..399 && location.isNotEmpty()) {
+                SyncDiagnosticLog.log(
+                    "ZHNY",
+                    "hop=$hop HTTP ${resp.code} hasSca=${scaToken.isNotEmpty()} loc=${SyncDiagnosticLog.sanitizeUrl(location)}"
+                )
+                if (scaToken.isNotEmpty()) {
+                    keepGoing = false
+                } else if (resp.code in 300..399 && location.isNotEmpty()) {
                     currentUrl = when {
                         location.startsWith("http://") || location.startsWith("https://") -> location
                         location.startsWith("/") -> {
@@ -215,15 +308,28 @@ class UtilitySyncClient(
                         else -> location
                     }
                 } else {
-                    break
+                    keepGoing = false
                 }
             }
+            hop++
         }
 
         if (scaToken.isBlank()) {
             throw IllegalStateException("智慧能源单点换票失败，请确认学校账号登录态有效。")
         }
         return scaToken
+    }
+
+    private fun extractCookieValue(setCookies: List<String>, name: String): String {
+        val prefix = "$name="
+        for (sc in setCookies) {
+            val pair = sc.substringBefore(";").trim()
+            if (pair.startsWith(prefix)) {
+                val v = pair.removePrefix(prefix).trim()
+                if (v.isNotEmpty()) return v
+            }
+        }
+        return ""
     }
 
     private fun postZhnyJson(url: String, jsonBody: String, scaToken: String): String {
@@ -265,10 +371,17 @@ class UtilitySyncClient(
     companion object {
         private const val CAS_HOST = "https://hscas.hstc.edu.cn"
         private const val ZHNY_HOST = "https://zhny.hstc.edu.cn"
+        private const val DRCOM_HOST = "https://drcom.hstc.edu.cn"
         private const val ZHNY_SSO_SERVICE =
             "https://zhny.hstc.edu.cn/hssfcas/sso/mlogin.jsp?targetUrl={base64}aHR0cHM6Ly96aG55LmhzdGMuZWR1LmNuL2hzc2ZjYXMvc3NvL2luZGV4LmpzcA=="
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        private val REGEX_LEFT_MONEY = Regex(""""leftMoney"\s*:\s*([0-9]+(?:\.[0-9]+)?)""")
+        private val REGEX_USE_FLOW = Regex(""""useFlow"\s*:\s*([0-9]+(?:\.[0-9]+)?)""")
+        private val REGEX_PLAN_NAME = Regex(""""defaultName"\s*:\s*"([^"]+)"""")
+        private val REGEX_IP_COUNT = Regex(""""ipCount"\s*:\s*(\d+)""")
+        private val REGEX_IP_MAX_COUNT = Regex(""""ipMaxCount"\s*:\s*(\d+)""")
     }
 }

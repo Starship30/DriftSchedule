@@ -1352,20 +1352,40 @@ private fun DormUtilitySummaryCard(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        if (!utility.hasData) {
+        val displayMeters = buildList {
+            addAll(utility.meters.take(3))
+            utility.netFee?.let { nf ->
+                add(
+                    com.drift.schedule.data.UtilityMeter(
+                        areaName = "",
+                        roomId = "",
+                        eqptId = "netfee",
+                        categoryName = nf.planName,
+                        shortLabel = "校园网费",
+                        eqptName = nf.planName,
+                        surplus = nf.leftMoney,
+                        surplusText = nf.leftMoneyText,
+                        unit = "元",
+                        isWater = false
+                    )
+                )
+            }
+        }
+        if (displayMeters.isEmpty()) {
             Text(
-                text = "轻点右上角刷新即可拉取宿舍电费与水费余量",
+                text = "轻点右上角刷新即可拉取宿舍水电与校园网费余量",
                 color = palette.textSecondary,
                 fontSize = 12.sp
             )
         } else {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                utility.meters.take(3).forEach { meter ->
+                displayMeters.forEach { meter ->
+                    val isLow = if (meter.eqptId == "netfee") meter.surplus < 5.0 else meter.isLowBalance
                     val valueColor = when {
-                        meter.isLowBalance -> palette.danger
+                        isLow -> palette.danger
                         meter.isWater -> palette.accent
                         else -> palette.textPrimary
                     }
@@ -1374,19 +1394,19 @@ private fun DormUtilitySummaryCard(
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (palette.isDark) Color(0x14FFFFFF) else Color(0x08000000))
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
                     ) {
                         Text(
                             text = meter.shortLabel,
                             color = palette.textSecondary,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             maxLines = 1
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "${meter.surplusText} ${meter.unit}",
+                            text = "${meter.surplusText}${meter.unit}",
                             color = valueColor,
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )

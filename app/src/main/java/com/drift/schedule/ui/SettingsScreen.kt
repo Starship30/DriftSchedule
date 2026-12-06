@@ -107,7 +107,7 @@ const val FEEDBACK_EMAIL = "rex.zhuang401@gmail.com"
 private enum class SettingsRoute(val title: String) {
     ROOT("设置"),
     ACCOUNT("校园账号"),
-    UTILITY("宿舍水电"),
+    UTILITY("宿舍水电与网费"),
     SCHEDULE_DATA("课表与数据"),
     PARTNER("双人 / 情侣课表"),
     NOTIFICATIONS("通知与提醒"),
@@ -445,7 +445,7 @@ private fun SettingsRootPage(
             IosSettingsBadgeRow(
                 icon = Icons.Rounded.Bolt,
                 badgeColor = Color(0xFF32ADE6),
-                title = "宿舍水电",
+                title = "宿舍水电与网费",
                 value = state.utility.compactSummary(),
                 valueColor = if (state.utility.hasLowBalance) palette.danger else palette.textSecondary,
                 onClick = { onNavigate(SettingsRoute.UTILITY) }
@@ -832,9 +832,48 @@ private fun UtilitySettingsContent(
             }
         }
 
+        utility.netFee?.let { nf ->
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (palette.isDark) Color(0x18FFFFFF) else Color(0x0A000000))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "校园网 · ${nf.planName}",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    val detail = buildString {
+                        if (nf.usedFlowGbText.isNotBlank()) append("本月流量 ${nf.usedFlowGbText}")
+                        if (nf.maxOnlineCount > 0) {
+                            if (isNotEmpty()) append(" · ")
+                            append("在线 ${nf.onlineCount}/${nf.maxOnlineCount} 台")
+                        }
+                    }
+                    if (detail.isNotBlank()) {
+                        Text(text = detail, fontSize = 12.sp, color = palette.textSecondary)
+                    }
+                }
+                Text(
+                    text = "¥${nf.leftMoneyText}",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (nf.isLowBalance) palette.danger else palette.accent
+                )
+            }
+        }
+
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "提示：当任一水电表余量低于 10 度/吨时自动标红提醒；你也可以在手机桌面添加「Drift 宿舍水电」小组件（支持 4×1 / 2×2 自由缩放）。",
+            text = "提示：当水电余量低于 10 度/吨或网费低于 ¥5 时自动标红提醒；你也可以在桌面添加「Drift 宿舍水电」小组件（支持 4×1 / 2×2 自由缩放）。",
             fontSize = 12.sp,
             color = palette.textSecondary
         )
