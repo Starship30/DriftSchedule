@@ -4,10 +4,10 @@ import androidx.compose.ui.graphics.Color
 import kotlin.math.abs
 
 enum class CourseColorTheme(val key: String, val label: String) {
-    CLASSIC("classic", "原版默认"),
-    APPLE("apple", "苹果多色"),
+    CLASSIC("classic", "纯蓝"),
+    APPLE("apple", "柔彩"),
     MORANDI("morandi", "莫兰迪"),
-    MONOCHROME("monochrome", "黑白灰");
+    MONOCHROME("monochrome", "素墨");
 
     companion object {
         fun fromKey(key: String?): CourseColorTheme {

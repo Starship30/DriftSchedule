@@ -569,7 +569,7 @@ private fun ScheduleMainPage(
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val headerTopInsetDp = with(density) {
-        if (floatingHeaderHeightPx > 0) floatingHeaderHeightPx.toDp() + 10.dp else statusBarTop + 178.dp
+        if (floatingHeaderHeightPx > 0) floatingHeaderHeightPx.toDp() + 16.dp else statusBarTop + 210.dp
     }
 
     Box(
@@ -596,11 +596,11 @@ private fun ScheduleMainPage(
                 start = 16.dp,
                 end = 16.dp,
                 top = headerTopInsetDp,
-                bottom = bottomContentPadding + 20.dp
+                bottom = bottomContentPadding + 8.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(11.dp)
         ) {
-            // Lightweight single-line progress stats caption
+            // Lightweight single-line progress stats caption (16dp below date bar, 10dp above first card)
             item {
                 Text(
                     text = statsLine,
@@ -610,7 +610,7 @@ private fun ScheduleMainPage(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .padding(horizontal = 4.dp)
                 )
             }
 
@@ -681,9 +681,9 @@ private fun ScheduleMainPage(
                     }
                 }
 
-                // Compact "明日预告" section directly below the day's courses
+                // Compact "明日预告" section directly below the day's courses (22dp gap)
                 item {
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(11.dp))
                     TomorrowPreviewSection(
                         isActuallyTomorrow = state.selectedDate == today,
                         nextDate = nextDay,
@@ -696,7 +696,7 @@ private fun ScheduleMainPage(
             }
         }
 
-        // 2. Top Floating Liquid Glass Header + Spring-Sliding Weekday Selector
+        // 2. Top iOS Large Title Navigation + Standalone Floating Week/Date Bar
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -704,9 +704,129 @@ private fun ScheduleMainPage(
                 .onGloballyPositioned { coords ->
                     floatingHeaderHeightPx = coords.size.height
                 }
+                .background(palette.background.copy(alpha = 0.88f))
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(top = 22.dp, start = 16.dp, end = 16.dp, bottom = 4.dp)
         ) {
+            // Liberated iOS Large Title Row directly over page background (zero card wrapper)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Drift",
+                        color = palette.textPrimary,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.6).sp
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    val weekText = if (selectedWeek > 0) "第 $selectedWeek 周" else "未开学"
+                    val subtitleText = if (state.isWeekGridView) {
+                        "${state.selectedDate.year}年${state.selectedDate.monthValue}月 · $weekText"
+                    } else {
+                        "${state.selectedDate.monthValue}月${state.selectedDate.dayOfMonth}日 周${weekdayChinese(state.selectedDate.dayOfWeek)} · $weekText"
+                    }
+                    Text(
+                        text = subtitleText,
+                        color = palette.textSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (state.selectedDate != today) {
+                    Text(
+                        text = "今天",
+                        color = palette.accent,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { viewModel.jumpToToday() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+
+                if (state.isOfflineMode) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(if (palette.isDark) Color(0x1FFFFFFF) else Color(0x0D000000))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = IosIcons.CloudSlash,
+                            contentDescription = null,
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "离线模式",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
+
+                IconButton(
+                    onClick = { viewModel.toggleWeekGridView() },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = if (state.isWeekGridView) IosIcons.ListAgenda else IosIcons.Grid,
+                        contentDescription = if (state.isWeekGridView) "切回日视图" else "切到整周网格",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = { viewModel.syncNow() },
+                    enabled = !state.isSyncing,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    if (state.isSyncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.accent
+                        )
+                    } else {
+                        Icon(
+                            imageVector = IosIcons.ArrowClockwise,
+                            contentDescription = "同步课表",
+                            tint = palette.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = state.isSyncing && state.syncProgress.isNotEmpty()) {
+                Text(
+                    text = state.syncProgress,
+                    color = palette.accent,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Standalone Floating Week & Weekday Selector Bar
             FloatingGlassBar(
                 backdropLayer = contentLayer,
                 backdropRootOffset = listRootOffset,
@@ -717,121 +837,8 @@ private fun ScheduleMainPage(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
-                    // Clean Minimalist Header Row (JSON & Settings moved to SettingsPage / bottom capsule)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Drift",
-                                color = palette.textPrimary,
-                                fontSize = 21.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = (-0.4).sp
-                            )
-                            Spacer(modifier = Modifier.height(1.dp))
-                            val weekText = if (selectedWeek > 0) "第 $selectedWeek 周" else "未开学"
-                            Text(
-                                text = "${state.selectedDate.monthValue}月${state.selectedDate.dayOfMonth}日 周${weekdayChinese(state.selectedDate.dayOfWeek)} · $weekText",
-                                color = palette.textSecondary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        if (state.selectedDate != today) {
-                            Text(
-                                text = "今天",
-                                color = palette.accent,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null
-                                    ) { viewModel.jumpToToday() }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-
-                        if (state.isOfflineMode) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(99.dp))
-                                    .background(if (palette.isDark) Color(0x1FFFFFFF) else Color(0x0D000000))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = IosIcons.CloudSlash,
-                                    contentDescription = null,
-                                    tint = palette.textSecondary,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "离线模式",
-                                    color = palette.textSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
-
-                        IconButton(
-                            onClick = { viewModel.toggleWeekGridView() },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (state.isWeekGridView) IosIcons.ListAgenda else IosIcons.Grid,
-                                contentDescription = if (state.isWeekGridView) "切回日视图" else "切到整周网格",
-                                tint = palette.textPrimary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = { viewModel.syncNow() },
-                            enabled = !state.isSyncing,
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            if (state.isSyncing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = palette.accent
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = IosIcons.ArrowClockwise,
-                                    contentDescription = "同步课表",
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(visible = state.isSyncing && state.syncProgress.isNotEmpty()) {
-                        Text(
-                            text = state.syncProgress,
-                            color = palette.accent,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
-                    Spacer(modifier = Modifier.height(6.dp))
-
                     // Week Switcher Row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -873,7 +880,7 @@ private fun ScheduleMainPage(
                     AnimatedVisibility(visible = !state.isWeekGridView) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Spacer(modifier = Modifier.height(4.dp))
-                            // Spring-Sliding Floating Glass Capsule Weekday Strip (Mon-Sun)
+                            // Spring-Sliding Weekday Strip (Mon-Sun)
                             SpringSlidingWeekdayStrip(
                                 weekDays = weekDays,
                                 selectedDate = state.selectedDate,
@@ -1081,7 +1088,7 @@ private fun IosCourseCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 13.dp)
+                .padding(horizontal = 15.dp, vertical = 16.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1519,7 +1526,7 @@ private fun WeekGridScheduleCard(
                                     .fillMaxWidth()
                                     .padding(start = 22.dp),
                                 thickness = 0.5.dp,
-                                color = palette.separator.copy(alpha = 0.55f)
+                                color = if (palette.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.055f)
                             )
                         }
                     }
