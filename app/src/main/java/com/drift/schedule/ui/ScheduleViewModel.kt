@@ -1,6 +1,8 @@
 package com.drift.schedule.ui
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
@@ -36,6 +38,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -68,6 +72,7 @@ data class ScheduleUiState(
     val widget4x4Source: String = ScheduleRepository.SOURCE_SELF,
     val hasCustomWidgetBg: Boolean = false,
     val widgetBgDimAlpha: Float = 0.28f,
+    val accountAvatarVersion: Long = 0L,
     val hasManualSemesterStartOverride: Boolean = false,
     val isOfflineMode: Boolean = false,
     val isSyncing: Boolean = false,
@@ -112,6 +117,7 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             hasPartnerSchedule = repository.hasPartnerSchedule(),
             hasCustomWidgetBg = WidgetBackgroundStore.hasCustomBackground(application),
             widgetBgDimAlpha = appPreferences.widgetBgDimAlpha,
+            accountAvatarVersion = File(application.filesDir, ACCOUNT_AVATAR_FILE).takeIf { it.exists() }?.lastModified() ?: 0L,
             hasManualSemesterStartOverride = repository.hasSemesterStartOverride() ||
                 appPreferences.manualSemesterStartOverride != null
         )
@@ -128,6 +134,66 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
 
     fun shiftWeek(deltaWeeks: Long) {
         _uiState.update { it.copy(selectedDate = it.selectedDate.plusWeeks(deltaWeeks)) }
+    }
+
+    fun jumpToWeek(targetWeek: Int) {
+        val clamped = targetWeek.coerceIn(1, 30)
+        _uiState.update { state ->
+            val startMonday = state.cached.schedule.semesterStartDate
+            val dayOffset = (state.selectedDate.dayOfWeek.value - 1).toLong()
+            val targetDate = startMonday.plusWeeks((clamped - 1).toLong()).plusDays(dayOffset)
+            state.copy(selectedDate = targetDate)
+        }
+    }
+
+    fun setAccountAvatarUri(uri: Uri) {
+        viewModelScope.launch {
+            val savedTs = withContext(Dispatchers.IO) {
+                runCatching {
+                    val app = getApplication<Application>()
+                    val raw = app.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream)
+                    } ?: error("无法读取所选图片")
+                    val size = minOf(raw.width, raw.height)
+                    val x = (raw.width - size) / 2
+                    val y = (raw.height - size) / 2
+                    val cropped = Bitmap.createBitmap(raw, x, y, size, size)
+                    val scaled = Bitmap.createScaledBitmap(cropped, 256, 256, true)
+                    if (cropped !== raw) cropped.recycle()
+                    if (scaled !== raw) raw.recycle()
+                    val outFile = File(app.filesDir, ACCOUNT_AVATAR_FILE)
+                    FileOutputStream(outFile).use { out ->
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                    }
+                    scaled.recycle()
+                    System.currentTimeMillis()
+                }
+            }
+            savedTs.onSuccess { ts ->
+                _uiState.update {
+                    it.copy(
+                        accountAvatarVersion = ts,
+                        snackbarMessage = "已更新校园账号头像"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(snackbarMessage = "设置头像失败：${err.message ?: "请换一张图片重试"}")
+                }
+            }
+        }
+    }
+
+    fun clearAccountAvatar() {
+        viewModelScope.launch(Dispatchers.IO) {
+            File(getApplication<Application>().filesDir, ACCOUNT_AVATAR_FILE).delete()
+            _uiState.update {
+                it.copy(
+                    accountAvatarVersion = 0L,
+                    snackbarMessage = "已恢复默认头像"
+                )
+            }
+        }
     }
 
     fun consumeMessage() {
@@ -1122,6 +1188,7 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
     }
 
     companion object {
+        const val ACCOUNT_AVATAR_FILE = "account_avatar.jpg"
         private const val SILENT_SYNC_COOLDOWN_MS = 20 * 60 * 1000L
         private val NETWORK_FAILURE_CODES = setOf("offline", "timeout", "dns", "tls", "redirect", "gateway")
     }

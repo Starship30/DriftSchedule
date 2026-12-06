@@ -3,6 +3,7 @@ package com.drift.schedule.ui
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
@@ -18,6 +19,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -63,7 +65,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -85,6 +89,7 @@ import com.drift.schedule.ui.theme.IosPillTextField
 import com.drift.schedule.ui.theme.IosSwitch
 import com.drift.schedule.ui.theme.LiquidGlassSupport
 import com.drift.schedule.ui.theme.LocalGlassPalette
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -146,6 +151,14 @@ fun SettingsScreen(
         }
     }
 
+    val avatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.setAccountAvatarUri(uri)
+        }
+    }
+
     val notificationPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -180,7 +193,15 @@ fun SettingsScreen(
                 bottomContentPadding = bottomContentPadding,
                 onBack = { currentRoute = SettingsRoute.ROOT }
             ) {
-                AccountSettingsContent(state = state, viewModel = viewModel)
+                AccountSettingsContent(
+                    state = state,
+                    viewModel = viewModel,
+                    onPickAvatar = {
+                        avatarPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }
+                )
             }
             SettingsRoute.UTILITY -> SettingsSubPageScaffold(
                 title = route.title,
@@ -425,20 +446,12 @@ private fun SettingsRootPage(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .background(if (state.credentials.isConfigured) palette.accent else Color(0xFFAEAEB2)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = IosIcons.Person,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
+                AccountAvatar(
+                    size = 54.dp,
+                    iconSize = 30.dp,
+                    isConfigured = state.credentials.isConfigured,
+                    avatarVersion = state.accountAvatarVersion
+                )
                 Spacer(modifier = Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -590,9 +603,57 @@ private fun SettingsSubPageScaffold(
 }
 
 @Composable
+private fun AccountAvatar(
+    size: Dp,
+    iconSize: Dp,
+    isConfigured: Boolean,
+    avatarVersion: Long,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalGlassPalette.current
+    val context = LocalContext.current
+    val avatarBitmap = remember(avatarVersion) {
+        if (avatarVersion <= 0L) {
+            null
+        } else {
+            val file = File(context.filesDir, ScheduleViewModel.ACCOUNT_AVATAR_FILE)
+            if (file.exists()) {
+                runCatching { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }.getOrNull()
+            } else {
+                null
+            }
+        }
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(if (isConfigured) palette.accent else Color(0xFFAEAEB2)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (avatarBitmap != null) {
+            Image(
+                bitmap = avatarBitmap,
+                contentDescription = "校园账号头像",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = IosIcons.Person,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(iconSize)
+            )
+        }
+    }
+}
+
+@Composable
 private fun AccountSettingsContent(
     state: ScheduleUiState,
-    viewModel: ScheduleViewModel
+    viewModel: ScheduleViewModel,
+    onPickAvatar: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
     var loginTab by remember { mutableStateOf(0) }
@@ -608,21 +669,39 @@ private fun AccountSettingsContent(
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .clip(CircleShape)
-                .background(palette.accent),
-            contentAlignment = Alignment.Center
+        AccountAvatar(
+            size = 72.dp,
+            iconSize = 36.dp,
+            isConfigured = true,
+            avatarVersion = state.accountAvatarVersion,
+            modifier = Modifier.clickable { onPickAvatar() }
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = IosIcons.Person,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(34.dp)
+            Text(
+                text = if (state.accountAvatarVersion > 0L) "更换头像" else "设置自定义头像",
+                fontSize = 13.sp,
+                color = palette.accent,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clickable { onPickAvatar() }
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
             )
+            if (state.accountAvatarVersion > 0L) {
+                Text(
+                    text = "恢复默认",
+                    fontSize = 13.sp,
+                    color = palette.textSecondary,
+                    modifier = Modifier
+                        .clickable { viewModel.clearAccountAvatar() }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                )
+            }
         }
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = if (state.credentials.isConfigured) {
                 state.credentials.username.ifBlank { state.credentials.mobile }

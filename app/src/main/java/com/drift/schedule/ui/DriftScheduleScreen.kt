@@ -42,6 +42,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -90,6 +92,7 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -566,6 +569,7 @@ private fun ScheduleMainPage(
     val contentLayer = rememberGraphicsLayer()
     var listRootOffset by remember { mutableStateOf(Offset.Zero) }
     var floatingHeaderHeightPx by remember { mutableIntStateOf(0) }
+    var showWeekJumpDialog by remember { mutableStateOf(false) }
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val headerTopInsetDp = with(density) {
@@ -857,12 +861,20 @@ private fun ScheduleMainPage(
                             )
                         }
 
-                        Text(
-                            text = if (selectedWeek > 0) "第 $selectedWeek 周" else "开学前",
-                            color = palette.textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showWeekJumpDialog = true }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (selectedWeek > 0) "第 $selectedWeek 周" else "开学前",
+                                color = palette.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
 
                         IconButton(
                             onClick = { viewModel.shiftWeek(1) },
@@ -894,6 +906,80 @@ private fun ScheduleMainPage(
                 }
             }
         }
+    }
+
+    // Week Jump Dialog
+    if (showWeekJumpDialog) {
+        var weekInput by remember(selectedWeek) {
+            mutableStateOf(if (selectedWeek > 0) selectedWeek.toString() else "1")
+        }
+        val parsedWeek = weekInput.trim().toIntOrNull()
+        val isValidWeek = parsedWeek != null && parsedWeek in 1..30
+        AlertDialog(
+            onDismissRequest = { showWeekJumpDialog = false },
+            containerColor = palette.solidCard,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = {
+                Text(
+                    text = "跳转至指定周次",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "输入第 1 – 30 周快速切换课表视图",
+                        fontSize = 13.sp,
+                        color = palette.textSecondary
+                    )
+                    OutlinedTextField(
+                        value = weekInput,
+                        onValueChange = { raw ->
+                            weekInput = raw.filter { it.isDigit() }.take(2)
+                        },
+                        singleLine = true,
+                        label = { Text("目标周次") },
+                        placeholder = { Text("例如 12") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (isValidWeek) {
+                            viewModel.jumpToWeek(parsedWeek!!)
+                            showWeekJumpDialog = false
+                        }
+                    },
+                    enabled = isValidWeek
+                ) {
+                    Text(
+                        text = "跳转",
+                        color = if (isValidWeek) palette.accent else palette.textTertiary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            viewModel.jumpToToday()
+                            showWeekJumpDialog = false
+                        }
+                    ) {
+                        Text("回到本周", color = palette.accent)
+                    }
+                    TextButton(onClick = { showWeekJumpDialog = false }) {
+                        Text("取消", color = palette.textSecondary)
+                    }
+                }
+            }
+        )
     }
 
     // Course Note Editor ModalBottomSheet

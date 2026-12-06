@@ -817,7 +817,8 @@ class SchoolSyncClient(
             client.newCall(builder.build()).execute().use { response ->
                 val status = response.code
                 val setCookies = response.headers("Set-Cookie")
-                if (status != 200 || isWebVpnHost || isCasHost) {
+                val isRoutineWeekFetch = status == 200 && targetUrl.contains("/student/course/schedule/get-course-tables")
+                if (!isRoutineWeekFetch && (status != 200 || isWebVpnHost || isCasHost)) {
                     val loc = response.header("Location").orEmpty()
                     SyncDiagnosticLog.log(
                         if (isWebVpnHost) "WebVPN" else if (isCasHost) "CAS" else "JW",

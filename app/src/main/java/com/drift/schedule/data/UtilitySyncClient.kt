@@ -39,6 +39,7 @@ class UtilitySyncClient(
             }
             val userNumber = resolveStudentNumber(idToken)
             val existing = utilityRepository.load()
+            SyncDiagnosticLog.log("Utility", "start hasUserNo=${userNumber.isNotBlank()}")
 
             var zhnyError: Throwable? = null
             var drcomError: Throwable? = null
@@ -46,11 +47,21 @@ class UtilitySyncClient(
             val zhnyResult = runCatching {
                 if (userNumber.isBlank()) throw IllegalStateException("无法解析学号")
                 fetchZhnyUtility(idToken, userNumber)
-            }.onFailure { zhnyError = it }.getOrNull()
+            }.onSuccess { (room, meters) ->
+                SyncDiagnosticLog.log("ZHNY", "ok meters=${meters.size} hasRoom=${room.isNotBlank()}")
+            }.onFailure { err ->
+                zhnyError = err
+                SyncDiagnosticLog.log("ZHNY", "ERR ${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}")
+            }.getOrNull()
 
             val netFeeResult = runCatching {
                 fetchDrcomNetFee(idToken)
-            }.onFailure { drcomError = it }.getOrNull()
+            }.onSuccess { info ->
+                SyncDiagnosticLog.log("DrCOM", "ok expire=${info.expireDate.ifBlank { "none" }} plan=${info.planName.take(16)}")
+            }.onFailure { err ->
+                drcomError = err
+                SyncDiagnosticLog.log("DrCOM", "ERR ${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}")
+            }.getOrNull()
 
             if (zhnyResult == null && netFeeResult == null) {
                 val msg = zhnyError?.message ?: drcomError?.message ?: "获取水电与网费失败。"
@@ -360,6 +371,9 @@ class UtilitySyncClient(
 
         client.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
+            val endpoint = url.substringAfterLast("/")
+            val errCode = runCatching { JSONObject(body).optInt("errcode", -999) }.getOrDefault(-999)
+            SyncDiagnosticLog.log("ZHNY", "POST $endpoint -> HTTP ${resp.code} errcode=$errCode")
             if (!resp.isSuccessful) {
                 throw IllegalStateException("智慧能源接口返回 HTTP ${resp.code}")
             }
