@@ -87,16 +87,17 @@ class UtilitySyncClient(
     }
 
     private fun fetchZhnyUtility(idToken: String, userNumber: String): Pair<String, List<UtilityMeter>> {
-        val scaToken = exchangeScaToken(idToken)
+        val (scaToken, useWebVpn) = exchangeScaToken(idToken)
 
         val roomsBody = JSONObject().apply {
             put("user_number", userNumber)
             put("isHaveAir", true)
         }.toString()
         val roomsRaw = postZhnyJson(
-            url = "$ZHNY_HOST/cpp/payRecordStudentMobile/getRoomAndStudentDatas",
+            path = "/cpp/payRecordStudentMobile/getRoomAndStudentDatas",
             jsonBody = roomsBody,
-            scaToken = scaToken
+            scaToken = scaToken,
+            useWebVpn = useWebVpn
         )
         val roomsJson = JSONObject(roomsRaw)
         if (roomsJson.optInt("errcode", 0) != 1) {
@@ -121,9 +122,10 @@ class UtilitySyncClient(
             put("state", 1)
         }.toString()
         val balRaw = postZhnyJson(
-            url = "$ZHNY_HOST/cpp/payRecordMobile/getWaterUserInfoByOpenIdDatas",
+            path = "/cpp/payRecordMobile/getWaterUserInfoByOpenIdDatas",
             jsonBody = balBody,
-            scaToken = scaToken
+            scaToken = scaToken,
+            useWebVpn = useWebVpn
         )
         val balJson = JSONObject(balRaw)
         if (balJson.optInt("errcode", 0) != 1) {
@@ -200,21 +202,35 @@ class UtilitySyncClient(
             SyncDiagnosticLog.log("DrCOM", "init sso_login -> HTTP ${resp.code}")
         }
 
-        // Step 2: Obtain CAS ST ticket for Dr.COM using existing idToken
+        // Step 2: Obtain CAS ST ticket for Dr.COM using existing idToken (supports both direct & WebVPN)
         val serviceEncoded = URLEncoder.encode("$DRCOM_HOST/Self/sso_login", "UTF-8")
-        var currentUrl = "$CAS_HOST/cas/login?idToken=${URLEncoder.encode(idToken, "UTF-8")}&service=$serviceEncoded"
+        val casEntryUrl = "$CAS_HOST/cas/login?idToken=${URLEncoder.encode(idToken, "UTF-8")}&service=$serviceEncoded"
+        var currentUrl = casEntryUrl
         var dashboardHtml = ""
+        var retriedWebVpn = false
 
         var hop = 0
         var keepGoing = true
-        while (hop < 6 && keepGoing) {
+        while (hop < 10 && keepGoing) {
+            if (currentUrl.startsWith(WEBVPN_HOST) && !credentialStore.hasWebVpnSession()) {
+                schoolSyncClient.ensureWebVpnCookie(idToken, forceRefresh = false)
+            }
             val reqBuilder = Request.Builder()
                 .url(currentUrl)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .header("User-Agent", USER_AGENT)
                 .get()
-            if (currentUrl.startsWith(DRCOM_HOST) && jsessionId.isNotEmpty()) {
-                reqBuilder.header("Cookie", "JSESSIONID=$jsessionId")
+
+            val cookieParts = mutableListOf<String>()
+            if (currentUrl.startsWith(WEBVPN_HOST)) {
+                val vpnCookie = credentialStore.buildWebVpnCookieHeader()
+                if (vpnCookie.isNotEmpty()) cookieParts.add(vpnCookie)
+            }
+            if ((currentUrl.startsWith(DRCOM_HOST) || currentUrl.startsWith(WEBVPN_HOST)) && jsessionId.isNotEmpty()) {
+                cookieParts.add("JSESSIONID=$jsessionId")
+            }
+            if (cookieParts.isNotEmpty()) {
+                reqBuilder.header("Cookie", cookieParts.joinToString("; "))
             }
 
             client.newCall(reqBuilder.build()).execute().use { resp ->
@@ -227,19 +243,18 @@ class UtilitySyncClient(
                 )
 
                 if (resp.code in 300..399 && location.isNotEmpty()) {
-                    var nextUrl = when {
-                        location.startsWith("http://") || location.startsWith("https://") -> location
-                        location.startsWith("/") -> {
-                            val origin = if (currentUrl.startsWith(CAS_HOST)) CAS_HOST else DRCOM_HOST
-                            "$origin$location"
-                        }
-                        else -> location
-                    }
+                    var nextUrl = resp.request.url.resolve(location)?.toString() ?: location
                     // Upgrade http://drcom.hstc.edu.cn -> https://drcom.hstc.edu.cn
                     if (nextUrl.startsWith("http://drcom.hstc.edu.cn")) {
                         nextUrl = nextUrl.replaceFirst("http://", "https://")
                     }
-                    currentUrl = nextUrl
+                    if (nextUrl.startsWith("$WEBVPN_HOST/login") && !retriedWebVpn) {
+                        retriedWebVpn = true
+                        schoolSyncClient.ensureWebVpnCookie(idToken, forceRefresh = true)
+                        currentUrl = casEntryUrl
+                    } else {
+                        currentUrl = nextUrl
+                    }
                 } else if (resp.code == 200 && currentUrl.contains("/Self/dashboard")) {
                     dashboardHtml = resp.body?.string().orEmpty()
                     keepGoing = false
@@ -290,23 +305,40 @@ class UtilitySyncClient(
         )
     }
 
-    private fun exchangeScaToken(idToken: String): String {
+    private fun exchangeScaToken(idToken: String): Pair<String, Boolean> {
         val serviceEncoded = URLEncoder.encode(ZHNY_SSO_SERVICE, "UTF-8")
-        var currentUrl = "$CAS_HOST/cas/login?idToken=${URLEncoder.encode(idToken, "UTF-8")}&service=$serviceEncoded"
+        val casEntryUrl = "$CAS_HOST/cas/login?idToken=${URLEncoder.encode(idToken, "UTF-8")}&service=$serviceEncoded"
+        var currentUrl = casEntryUrl
         var scaToken = ""
         var jsessionId = ""
+        var useWebVpn = false
+        var retriedWebVpn = false
 
         var hop = 0
         var keepGoing = true
-        while (hop < 6 && keepGoing) {
+        while (hop < 10 && keepGoing) {
+            if (currentUrl.startsWith(WEBVPN_HOST)) {
+                useWebVpn = true
+                if (!credentialStore.hasWebVpnSession()) {
+                    schoolSyncClient.ensureWebVpnCookie(idToken, forceRefresh = false)
+                }
+            }
             val reqBuilder = Request.Builder()
                 .url(currentUrl)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .header("User-Agent", USER_AGENT)
                 .get()
 
-            if (currentUrl.startsWith(ZHNY_HOST) && jsessionId.isNotEmpty()) {
-                reqBuilder.header("Cookie", "JSESSIONID=$jsessionId")
+            val cookieParts = mutableListOf<String>()
+            if (currentUrl.startsWith(WEBVPN_HOST)) {
+                val vpnCookie = credentialStore.buildWebVpnCookieHeader()
+                if (vpnCookie.isNotEmpty()) cookieParts.add(vpnCookie)
+            }
+            if ((currentUrl.startsWith(ZHNY_HOST) || currentUrl.startsWith(WEBVPN_HOST)) && jsessionId.isNotEmpty()) {
+                cookieParts.add("JSESSIONID=$jsessionId")
+            }
+            if (cookieParts.isNotEmpty()) {
+                reqBuilder.header("Cookie", cookieParts.joinToString("; "))
             }
 
             client.newCall(reqBuilder.build()).execute().use { resp ->
@@ -318,18 +350,19 @@ class UtilitySyncClient(
                 val location = resp.header("Location").orEmpty().trim()
                 SyncDiagnosticLog.log(
                     "ZHNY",
-                    "hop=$hop HTTP ${resp.code} hasSca=${scaToken.isNotEmpty()} loc=${SyncDiagnosticLog.sanitizeUrl(location)}"
+                    "hop=$hop HTTP ${resp.code} hasSca=${scaToken.isNotEmpty()} vpn=$useWebVpn loc=${SyncDiagnosticLog.sanitizeUrl(location)}"
                 )
                 if (scaToken.isNotEmpty()) {
                     keepGoing = false
                 } else if (resp.code in 300..399 && location.isNotEmpty()) {
-                    currentUrl = when {
-                        location.startsWith("http://") || location.startsWith("https://") -> location
-                        location.startsWith("/") -> {
-                            val origin = if (currentUrl.startsWith(CAS_HOST)) CAS_HOST else ZHNY_HOST
-                            "$origin$location"
-                        }
-                        else -> location
+                    val nextUrl = resp.request.url.resolve(location)?.toString() ?: location
+                    if (nextUrl.startsWith("$WEBVPN_HOST/login") && !retriedWebVpn) {
+                        retriedWebVpn = true
+                        useWebVpn = true
+                        schoolSyncClient.ensureWebVpnCookie(idToken, forceRefresh = true)
+                        currentUrl = casEntryUrl
+                    } else {
+                        currentUrl = nextUrl
                     }
                 } else {
                     keepGoing = false
@@ -341,7 +374,7 @@ class UtilitySyncClient(
         if (scaToken.isBlank()) {
             throw IllegalStateException("智慧能源单点换票失败，请确认学校账号登录态有效。")
         }
-        return scaToken
+        return scaToken to useWebVpn
     }
 
     private fun extractCookieValue(setCookies: List<String>, name: String): String {
@@ -356,24 +389,40 @@ class UtilitySyncClient(
         return ""
     }
 
-    private fun postZhnyJson(url: String, jsonBody: String, scaToken: String): String {
+    private fun postZhnyJson(path: String, jsonBody: String, scaToken: String, useWebVpn: Boolean): String {
+        val url = if (useWebVpn) "$WEBVPN_ZHNY_PREFIX$path" else "$ZHNY_HOST$path"
+        val origin = if (useWebVpn) WEBVPN_HOST else ZHNY_HOST
+        val referer = if (useWebVpn) {
+            "$WEBVPN_ZHNY_PREFIX/cpp/payRecordStudentMobile/payRecordStudentMobile.html"
+        } else {
+            "$ZHNY_HOST/cpp/payRecordStudentMobile/payRecordStudentMobile.html"
+        }
+        val cookieHeader = buildList {
+            if (useWebVpn) {
+                val vpnCookie = credentialStore.buildWebVpnCookieHeader()
+                if (vpnCookie.isNotEmpty()) add(vpnCookie)
+            }
+            add("sca.token=$scaToken")
+            add("systemSign=")
+        }.joinToString("; ")
+
         val req = Request.Builder()
             .url(url)
             .header("Accept", "*/*")
             .header("Content-Type", "application/json;charset=UTF-8")
             .header("token", scaToken)
-            .header("Origin", ZHNY_HOST)
-            .header("Referer", "$ZHNY_HOST/cpp/payRecordStudentMobile/payRecordStudentMobile.html")
-            .header("Cookie", "sca.token=$scaToken; systemSign=")
+            .header("Origin", origin)
+            .header("Referer", referer)
+            .header("Cookie", cookieHeader)
             .header("User-Agent", USER_AGENT)
             .post(jsonBody.toByteArray(Charsets.UTF_8).toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
         client.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            val endpoint = url.substringAfterLast("/")
+            val endpoint = path.substringAfterLast("/")
             val errCode = runCatching { JSONObject(body).optInt("errcode", -999) }.getOrDefault(-999)
-            SyncDiagnosticLog.log("ZHNY", "POST $endpoint -> HTTP ${resp.code} errcode=$errCode")
+            SyncDiagnosticLog.log("ZHNY", "POST $endpoint vpn=$useWebVpn -> HTTP ${resp.code} errcode=$errCode")
             if (!resp.isSuccessful) {
                 throw IllegalStateException("智慧能源接口返回 HTTP ${resp.code}")
             }
@@ -399,6 +448,9 @@ class UtilitySyncClient(
         private const val CAS_HOST = "https://hscas.hstc.edu.cn"
         private const val ZHNY_HOST = "https://zhny.hstc.edu.cn"
         private const val DRCOM_HOST = "https://drcom.hstc.edu.cn"
+        private const val WEBVPN_HOST = "https://webvpn.hstc.edu.cn"
+        private const val WEBVPN_ZHNY_PREFIX =
+            "$WEBVPN_HOST/https/77726476706e69737468656265737421eaff4f8569387b447d468ca88d1b203b"
         private const val ZHNY_SSO_SERVICE =
             "https://zhny.hstc.edu.cn/hssfcas/sso/mlogin.jsp?targetUrl={base64}aHR0cHM6Ly96aG55LmhzdGMuZWR1LmNuL2hzc2ZjYXMvc3NvL2luZGV4LmpzcA=="
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()

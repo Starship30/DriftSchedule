@@ -509,6 +509,14 @@ class SchoolSyncClient(
     }
 
     /**
+     * Ensures a valid WebVPN session cookie is cached (used by both schedule sync and utility sync
+     * when campus services redirect to `webvpn.hstc.edu.cn` on external networks).
+     */
+    fun ensureWebVpnCookie(idToken: String, forceRefresh: Boolean = false) {
+        ensureWebVpnSession(idToken, forceRefresh = forceRefresh)
+    }
+
+    /**
      * Exchanges CAS idToken at the WebVPN entry URL to obtain persistent
      * `wengine_vpn_ticketwebvpn_hstc_edu_cn`, `route`, and `refresh` cookies.
      * Redirects are disabled so 302 responses are intercepted and every Set-Cookie is captured.
@@ -587,8 +595,8 @@ class SchoolSyncClient(
                 lastDetail = extractServerMessage(body, location.take(80))
                 if (lastCode in 300..399 && nextResolved.isNotEmpty()) {
                     var nextUrl = nextResolved
-                    // If WebVPN redirects to CAS login, inject idToken for seamless SSO ticket exchange
-                    if (nextUrl.startsWith("$AUTH/cas/login") && !nextUrl.contains("idToken=")) {
+                    // If WebVPN redirects to CAS login (direct or proxied via WebVPN), inject idToken for seamless SSO ticket exchange
+                    if (nextUrl.contains("/cas/login") && !nextUrl.contains("idToken=")) {
                         val sep = if (nextUrl.contains("?")) "&" else "?"
                         nextUrl = "$nextUrl${sep}idToken=${URLEncoder.encode(idToken, "UTF-8")}"
                     }
