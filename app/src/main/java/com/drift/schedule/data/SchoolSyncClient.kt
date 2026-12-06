@@ -58,6 +58,44 @@ class SchoolSyncClient(
     @Volatile
     private var routingCookie: String = ""
 
+    fun clearInMemorySession() {
+        routingCookie = ""
+        sessionCookieJar.clearAll()
+    }
+
+    /**
+     * Exchanges username + password purely in memory for CAS idToken/refreshToken,
+     * persists ONLY the encrypted session token (NEVER stores the password on disk),
+     * and immediately synchronizes the schedule.
+     */
+    suspend fun loginWithPasswordAndSync(
+        username: String,
+        password: String,
+        onProgress: (String) -> Unit = {}
+    ): SyncResult = withContext(Dispatchers.IO) {
+        val cleanUser = username.trim()
+        if (cleanUser.isBlank() || password.isEmpty()) {
+            return@withContext SyncResult.Failure("auth", "请填写学号和密码。")
+        }
+        val stage = "换取登录凭证(passwordLogin)"
+        try {
+            onProgress("验证账号并换取凭证")
+            val (idToken, refreshToken) = passwordLogin(cleanUser, password)
+            credentialStore.saveTokenSession(cleanUser, idToken, refreshToken)
+            synchronize(manual = true, onProgress = onProgress)
+        } catch (e: SyncException) {
+            SyncResult.Failure(e.code, e.message)
+        } catch (e: SocketTimeoutException) {
+            SyncResult.Failure("timeout", "[$stage] 请求超时，请稍后重试。")
+        } catch (e: UnknownHostException) {
+            SyncResult.Failure("dns", "[$stage] 无法解析学校认证域名，请检查网络。")
+        } catch (e: IOException) {
+            SyncResult.Failure("offline", "[$stage] 网络请求失败：${e.message ?: "请检查网络连接"}")
+        } catch (e: Exception) {
+            SyncResult.Failure("data", "[$stage] 处理异常：${e.message ?: "请重试"}")
+        }
+    }
+
     /**
      * SMS OTP Step 1 & 2: initialize session nonce and trigger SMS code delivery.
      * Returns the active nonce required for `loginWithSmsCode`.
@@ -1505,6 +1543,10 @@ class SchoolSyncClient(
 
         fun clearHost(host: String) {
             store.remove(host)
+        }
+
+        fun clearAll() {
+            store.clear()
         }
     }
 }

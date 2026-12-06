@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,6 +45,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -185,10 +190,11 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                 .fillMaxSize()
                 .background(palette.background)
         ) {
-            // Active Tab Content (paints solid palette.background inside layer so glass NEVER turns dark gray!)
+            // Active Tab Content (adaptive for edge-to-edge phones, foldables & tablets)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                     .onGloballyPositioned { coords ->
                         tabBackdropRootOffset = coords.positionInRoot()
                     }
@@ -198,29 +204,36 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                             this@drawWithContent.drawContent()
                         }
                         drawLayer(tabBackdropLayer)
-                    }
+                    },
+                contentAlignment = Alignment.TopCenter
             ) {
-                when (currentTab) {
-                    DriftTab.SCHEDULE -> ScheduleMainPage(
-                        state = state,
-                        viewModel = viewModel,
-                        bottomContentPadding = bottomBarInsetDp
-                    )
-                    DriftTab.LIFE -> LifeScreen(
-                        state = state,
-                        viewModel = viewModel,
-                        bottomContentPadding = bottomBarInsetDp
-                    )
-                    DriftTab.ACADEMIC -> AcademicScreen(
-                        state = state,
-                        viewModel = viewModel,
-                        bottomContentPadding = bottomBarInsetDp
-                    )
-                    DriftTab.SETTINGS -> SettingsScreen(
-                        state = state,
-                        viewModel = viewModel,
-                        bottomContentPadding = bottomBarInsetDp
-                    )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 720.dp)
+                ) {
+                    when (currentTab) {
+                        DriftTab.SCHEDULE -> ScheduleMainPage(
+                            state = state,
+                            viewModel = viewModel,
+                            bottomContentPadding = bottomBarInsetDp
+                        )
+                        DriftTab.LIFE -> LifeScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            bottomContentPadding = bottomBarInsetDp
+                        )
+                        DriftTab.ACADEMIC -> AcademicScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            bottomContentPadding = bottomBarInsetDp
+                        )
+                        DriftTab.SETTINGS -> SettingsScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            bottomContentPadding = bottomBarInsetDp
+                        )
+                    }
                 }
             }
 
@@ -233,7 +246,9 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                         tabBarHeightPx = coords.size.height
                     }
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center
             ) {
                 FloatingGlassBar(
                     backdropLayer = tabBackdropLayer,
@@ -242,6 +257,7 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                     cornerRadius = 31.dp,
                     shape = CircleShape,
                     modifier = Modifier
+                        .widthIn(max = 440.dp)
                         .fillMaxWidth()
                         .height(62.dp)
                 ) {

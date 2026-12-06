@@ -1,11 +1,5 @@
 package com.drift.schedule.ui
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -53,7 +50,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.drift.schedule.data.ExamItem
 import com.drift.schedule.data.GradeLesson
-import com.drift.schedule.data.GradeSnapshot
 import com.drift.schedule.ui.theme.IosIcons
 import com.drift.schedule.ui.theme.LocalGlassPalette
 import com.drift.schedule.ui.theme.iosCardSurface
@@ -76,8 +72,23 @@ fun AcademicScreen(
     var showEndedExams by remember { mutableStateOf(false) }
 
     val now = remember(state.exams.updatedAtMillis) { LocalDateTime.now() }
+    val today = remember { LocalDate.now() }
     val upcomingExams = remember(state.exams, now) { state.exams.upcoming(now) }
     val endedExams = remember(state.exams, now) { state.exams.ended(now) }
+
+    val grades = state.grades
+    val activeSemester = remember(grades, selectedSemesterId) {
+        if (selectedSemesterId == null) null else grades.semesters.firstOrNull { it.id == selectedSemesterId }
+    }
+    val displayedLessons = remember(grades, activeSemester) {
+        activeSemester?.lessons ?: grades.allLessons()
+    }
+    val summaryGp = remember(grades, activeSemester) {
+        activeSemester?.displayGp() ?: grades.displayTotalGp()
+    }
+    val summaryCredits = remember(grades, activeSemester) {
+        activeSemester?.displayCredits() ?: grades.displayTotalCredits()
+    }
 
     PullToRefreshBox(
         isRefreshing = state.isSyncingAcademic,
@@ -86,138 +97,384 @@ fun AcademicScreen(
             .fillMaxSize()
             .background(palette.background)
     ) {
-        Column(
+        // Fully virtualized LazyColumn so even 80+ grade rows scroll at locked 120fps
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .statusBarsPadding()
-                .padding(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 22.dp,
-                    bottom = bottomContentPadding + 16.dp
-                ),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .statusBarsPadding(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 22.dp,
+                bottom = bottomContentPadding + 16.dp
+            )
         ) {
             // Unified iOS Large Title Header (exact same 22.dp top / 20.dp start / 30.sp Bold as other 3 tabs)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "学业",
-                        color = palette.textPrimary,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.6).sp
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    val subline = if (subTab == 0) {
-                        if (upcomingExams.isEmpty()) "近期无待考安排" else "待考 ${upcomingExams.size} 场 · 已结束 ${endedExams.size} 场"
-                    } else {
-                        val totalCount = state.grades.allLessons().size
-                        if (totalCount == 0) "下拉同步教务成绩" else "已收录 ${state.grades.semesters.size} 个学期 · $totalCount 门科目"
+            item(key = "academic_header", contentType = "header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "学业",
+                            color = palette.textPrimary,
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.6).sp
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        val subline = if (subTab == 0) {
+                            if (upcomingExams.isEmpty()) "近期无待考安排" else "待考 ${upcomingExams.size} 场 · 已结束 ${endedExams.size} 场"
+                        } else {
+                            val totalCount = grades.allLessons().size
+                            if (totalCount == 0) "下拉同步教务成绩" else "已收录 ${grades.semesters.size} 个学期 · $totalCount 门科目"
+                        }
+                        Text(
+                            text = subline,
+                            color = palette.textSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Text(
-                        text = subline,
-                        color = palette.textSecondary,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
 
-                if (subTab == 0) {
+                    if (subTab == 0) {
+                        IconButton(
+                            onClick = { showAddExamDialog = true },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = IosIcons.Plus,
+                                contentDescription = "手动添加考试",
+                                tint = palette.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
                     IconButton(
-                        onClick = { showAddExamDialog = true },
+                        onClick = { viewModel.refreshAcademic(silent = false) },
+                        enabled = !state.isSyncingAcademic,
                         modifier = Modifier.size(34.dp)
                     ) {
-                        Icon(
-                            imageVector = IosIcons.Plus,
-                            contentDescription = "手动添加考试",
-                            tint = palette.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        if (state.isSyncingAcademic) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = palette.accent
+                            )
+                        } else {
+                            Icon(
+                                imageVector = IosIcons.ArrowClockwise,
+                                contentDescription = "同步考试与成绩",
+                                tint = palette.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
-
-                IconButton(
-                    onClick = { viewModel.refreshAcademic(silent = false) },
-                    enabled = !state.isSyncingAcademic,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    if (state.isSyncingAcademic) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = palette.accent
-                        )
-                    } else {
-                        Icon(
-                            imageVector = IosIcons.ArrowClockwise,
-                            contentDescription = "同步考试与成绩",
-                            tint = palette.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
+                Spacer(modifier = Modifier.height(14.dp))
             }
 
             // iOS Segmented Control: 考试 | 成绩
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (palette.isDark) Color(0x1EFFFFFF) else Color(0x0F000000))
-                    .padding(3.dp)
-            ) {
-                listOf("考试", "成绩").forEachIndexed { idx, label ->
-                    val selected = subTab == idx
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (selected) palette.solidCard else Color.Transparent)
-                            .clickable { subTab = idx }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = 14.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) palette.textPrimary else palette.textSecondary
-                        )
+            item(key = "academic_segment", contentType = "segment") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (palette.isDark) Color(0x1EFFFFFF) else Color(0x0F000000))
+                        .padding(3.dp)
+                ) {
+                    listOf("考试", "成绩").forEachIndexed { idx, label ->
+                        val selected = subTab == idx
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (selected) palette.solidCard else Color.Transparent)
+                                .clickable { subTab = idx }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 14.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) palette.textPrimary else palette.textSecondary
+                            )
+                        }
                     }
                 }
+                Spacer(modifier = Modifier.height(14.dp))
             }
 
-            AnimatedContent(
-                targetState = subTab,
-                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
-                label = "academicSubTab"
-            ) { activeSubTab ->
-                if (activeSubTab == 0) {
-                    ExamsSubView(
-                        upcoming = upcomingExams,
-                        ended = endedExams,
-                        showEnded = showEndedExams,
-                        onToggleEnded = { showEndedExams = !showEndedExams },
-                        liquidGlassEnabled = state.liquidGlassEnabled,
-                        onExamClick = { editingExam = it }
-                    )
+            if (subTab == 0) {
+                // EXAMS SUB-VIEW (Virtualized)
+                if (upcomingExams.isEmpty() && endedExams.isEmpty()) {
+                    item(key = "exam_empty", contentType = "empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .iosCardSurface(liquidGlassEnabled = state.liquidGlassEnabled, cornerRadius = 20.dp)
+                                .padding(horizontal = 20.dp, vertical = 32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "暂无考试安排",
+                                    color = palette.textPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "下拉可从教务系统同步，也可点右上角 + 手动记录四六级或测验。",
+                                    color = palette.textSecondary,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    }
                 } else {
-                    GradesSubView(
-                        grades = state.grades,
-                        selectedSemesterId = selectedSemesterId,
-                        onSelectSemester = { selectedSemesterId = it },
-                        hideScores = state.gradeHideScores,
-                        onToggleHideScores = { viewModel.toggleGradeHideScores() },
-                        liquidGlassEnabled = state.liquidGlassEnabled
-                    )
+                    val nearest = upcomingExams.firstOrNull()
+                    if (nearest != null) {
+                        item(key = "exam_hero_${nearest.id}", contentType = "examHero") {
+                            ExamHeroCard(
+                                nearest = nearest,
+                                today = today,
+                                onClick = { editingExam = nearest }
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                        }
+                    }
+
+                    val restUpcoming = if (upcomingExams.size > 1) upcomingExams.drop(1) else emptyList()
+                    itemsIndexed(
+                        items = restUpcoming,
+                        key = { _, item -> "up_${item.id}" },
+                        contentType = { _, _ -> "examRow" }
+                    ) { idx, exam ->
+                        val shape = groupedRowShape(idx, restUpcoming.size, 18.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(shape)
+                                .background(palette.solidCard)
+                        ) {
+                            ExamListRow(
+                                exam = exam,
+                                today = today,
+                                isEnded = false,
+                                onClick = { editingExam = exam }
+                            )
+                            if (idx < restUpcoming.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = palette.separator,
+                                    modifier = Modifier.padding(start = 16.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (endedExams.isNotEmpty()) {
+                        item(key = "exam_ended_toggle", contentType = "sectionToggle") {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showEndedExams = !showEndedExams }
+                                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "已结束考试（${endedExams.size}）",
+                                    color = palette.textTertiary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = if (showEndedExams) "收起" else "展开",
+                                    color = palette.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        if (showEndedExams) {
+                            itemsIndexed(
+                                items = endedExams,
+                                key = { _, item -> "end_${item.id}" },
+                                contentType = { _, _ -> "examRow" }
+                            ) { idx, exam ->
+                                val shape = groupedRowShape(idx, endedExams.size, 18.dp)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(shape)
+                                        .background(palette.solidCard.copy(alpha = 0.72f))
+                                ) {
+                                    ExamListRow(
+                                        exam = exam,
+                                        today = today,
+                                        isEnded = true,
+                                        onClick = { editingExam = exam }
+                                    )
+                                    if (idx < endedExams.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = palette.separator,
+                                            modifier = Modifier.padding(start = 16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // GRADES SUB-VIEW (Virtualized 120fps LazyColumn)
+                if (grades.semesters.isEmpty()) {
+                    item(key = "grade_empty", contentType = "empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .iosCardSurface(liquidGlassEnabled = state.liquidGlassEnabled, cornerRadius = 20.dp)
+                                .padding(horizontal = 20.dp, vertical = 32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "暂无成绩记录",
+                                    color = palette.textPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "下拉即可从教务系统同步各学期成绩与绩点。",
+                                    color = palette.textSecondary,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // Semester Filter Pills
+                    item(key = "grade_filters", contentType = "filters") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SemesterFilterChip(
+                                label = "全部学期",
+                                selected = selectedSemesterId == null,
+                                onClick = { selectedSemesterId = null }
+                            )
+                            grades.semesters.forEach { sem ->
+                                SemesterFilterChip(
+                                    label = sem.code.ifBlank { "学期 ${sem.id}" },
+                                    selected = selectedSemesterId == sem.id,
+                                    onClick = { selectedSemesterId = sem.id }
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+
+                    // Minimalist GPA Overview Card with One-Tap Privacy Eye Toggle
+                    item(key = "grade_summary", contentType = "summary") {
+                        val cardShape = RoundedCornerShape(20.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(cardShape)
+                                .background(palette.solidCard)
+                                .border(BorderStroke(0.5.dp, palette.solidCardBorder), cardShape)
+                                .padding(horizontal = 18.dp, vertical = 15.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = activeSemester?.code ?: "全部学期概览",
+                                    color = palette.textSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { viewModel.toggleGradeHideScores() },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (state.gradeHideScores) IosIcons.EyeSlash else IosIcons.Eye,
+                                        contentDescription = if (state.gradeHideScores) "显示成绩" else "隐藏成绩",
+                                        tint = palette.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                GradeStatColumn(
+                                    label = "平均绩点",
+                                    value = if (state.gradeHideScores) "•••" else summaryGp,
+                                    accent = true
+                                )
+                                GradeStatColumn(
+                                    label = "已修学分",
+                                    value = if (state.gradeHideScores) "••" else summaryCredits,
+                                    accent = false
+                                )
+                                GradeStatColumn(
+                                    label = "科目数",
+                                    value = displayedLessons.size.toString(),
+                                    accent = false
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+
+                    // Virtualized Grades Inset Grouped List (only visible rows composed!)
+                    itemsIndexed(
+                        items = displayedLessons,
+                        key = { idx, lesson -> "${lesson.diffKey}_$idx" },
+                        contentType = { _, _ -> "gradeRow" }
+                    ) { idx, lesson ->
+                        val shape = groupedRowShape(idx, displayedLessons.size, 18.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(shape)
+                                .background(palette.solidCard)
+                        ) {
+                            GradeLessonRow(
+                                lesson = lesson,
+                                hideScores = state.gradeHideScores
+                            )
+                            if (idx < displayedLessons.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = palette.separator,
+                                    modifier = Modifier.padding(start = 16.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -268,218 +525,106 @@ fun AcademicScreen(
     }
 }
 
+private fun groupedRowShape(index: Int, total: Int, radius: Dp): RoundedCornerShape {
+    return when {
+        total <= 1 -> RoundedCornerShape(radius)
+        index == 0 -> RoundedCornerShape(topStart = radius, topEnd = radius)
+        index == total - 1 -> RoundedCornerShape(bottomStart = radius, bottomEnd = radius)
+        else -> RoundedCornerShape(0.dp)
+    }
+}
+
 @Composable
-private fun ExamsSubView(
-    upcoming: List<ExamItem>,
-    ended: List<ExamItem>,
-    showEnded: Boolean,
-    onToggleEnded: () -> Unit,
-    liquidGlassEnabled: Boolean,
-    onExamClick: (ExamItem) -> Unit
+private fun ExamHeroCard(
+    nearest: ExamItem,
+    today: LocalDate,
+    onClick: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
-    val today = remember { LocalDate.now() }
-
+    val daysLeft = nearest.daysRemainingFrom(today)
+    val countdownBadge = when {
+        daysLeft == null -> "待考"
+        daysLeft <= 0L -> "今天开考"
+        daysLeft == 1L -> "明天开考"
+        else -> "还有 $daysLeft 天"
+    }
+    val heroShape = RoundedCornerShape(22.dp)
     Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(heroShape)
+            .background(palette.solidCard)
+            .border(BorderStroke(1.dp, palette.accent.copy(alpha = 0.28f)), heroShape)
+            .clickable { onClick() }
+            .padding(horizontal = 18.dp, vertical = 16.dp)
     ) {
-        if (upcoming.isEmpty() && ended.isEmpty()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "最近一场待考",
+                color = palette.accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .iosCardSurface(liquidGlassEnabled = liquidGlassEnabled, cornerRadius = 20.dp)
-                    .padding(horizontal = 20.dp, vertical = 32.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "暂无考试安排",
-                        color = palette.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "下拉可从教务系统同步，也可点右上角 + 手动记录四六级或测验。",
-                        color = palette.textSecondary,
-                        fontSize = 13.sp
-                    )
-                }
-            }
-            return
-        }
-
-        // Hero Highlight Card for Nearest Upcoming Exam
-        val nearest = upcoming.firstOrNull()
-        if (nearest != null) {
-            val daysLeft = nearest.daysRemainingFrom(today)
-            val countdownBadge = when {
-                daysLeft == null -> "待考"
-                daysLeft <= 0L -> "今天开考"
-                daysLeft == 1L -> "明天开考"
-                else -> "还有 $daysLeft 天"
-            }
-            val heroShape = RoundedCornerShape(22.dp)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(heroShape)
-                    .background(palette.solidCard)
-                    .border(BorderStroke(1.dp, palette.accent.copy(alpha = 0.28f)), heroShape)
-                    .clickable { onExamClick(nearest) }
-                    .padding(horizontal = 18.dp, vertical = 16.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "最近一场待考",
-                        color = palette.accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(palette.accent.copy(alpha = 0.14f))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = countdownBadge,
-                            color = palette.accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = nearest.courseName,
-                    color = palette.textPrimary,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "${nearest.date}  ${nearest.timeRangeLabel()} · ${nearest.examTypeName}",
-                    color = palette.textSecondary,
-                    fontSize = 13.sp
-                )
-                if (nearest.placeName.isNotBlank() || nearest.seatNo.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    val loc = buildString {
-                        if (nearest.placeName.isNotBlank()) append(nearest.placeName)
-                        if (nearest.seatNo.isNotBlank()) {
-                            if (isNotEmpty()) append(" · ")
-                            append("座位 ${nearest.seatNo}")
-                        }
-                    }
-                    Text(
-                        text = loc,
-                        color = palette.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (nearest.remark.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "备注：${nearest.remark}",
-                        color = palette.textTertiary,
-                        fontSize = 12.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-
-        // Remaining Upcoming Exams
-        val restUpcoming = if (upcoming.size > 1) upcoming.drop(1) else emptyList()
-        if (restUpcoming.isNotEmpty()) {
-            val groupShape = RoundedCornerShape(18.dp)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(groupShape)
-                    .background(palette.solidCard)
-                    .border(BorderStroke(0.5.dp, palette.solidCardBorder), groupShape)
-            ) {
-                restUpcoming.forEachIndexed { idx, exam ->
-                    ExamListRow(
-                        exam = exam,
-                        today = today,
-                        isEnded = false,
-                        onClick = { onExamClick(exam) }
-                    )
-                    if (idx < restUpcoming.lastIndex) {
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = palette.separator,
-                            modifier = Modifier.padding(start = 16.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Ended Exams Collapsible Section
-        if (ended.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onToggleEnded() }
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(palette.accent.copy(alpha = 0.14f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = "已结束考试（${ended.size}）",
-                    color = palette.textTertiary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = if (showEnded) "收起" else "展开",
+                    text = countdownBadge,
                     color = palette.accent,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Bold
                 )
             }
-            AnimatedVisibility(visible = showEnded) {
-                val endedShape = RoundedCornerShape(18.dp)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(endedShape)
-                        .background(palette.solidCard.copy(alpha = 0.72f))
-                        .border(BorderStroke(0.5.dp, palette.solidCardBorder), endedShape)
-                ) {
-                    ended.forEachIndexed { idx, exam ->
-                        ExamListRow(
-                            exam = exam,
-                            today = today,
-                            isEnded = true,
-                            onClick = { onExamClick(exam) }
-                        )
-                        if (idx < ended.lastIndex) {
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = palette.separator,
-                                modifier = Modifier.padding(start = 16.dp)
-                            )
-                        }
-                    }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = nearest.courseName,
+            color = palette.textPrimary,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "${nearest.date}  ${nearest.timeRangeLabel()} · ${nearest.examTypeName}",
+            color = palette.textSecondary,
+            fontSize = 13.sp
+        )
+        if (nearest.placeName.isNotBlank() || nearest.seatNo.isNotBlank()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            val loc = buildString {
+                if (nearest.placeName.isNotBlank()) append(nearest.placeName)
+                if (nearest.seatNo.isNotBlank()) {
+                    if (isNotEmpty()) append(" · ")
+                    append("座位 ${nearest.seatNo}")
                 }
             }
+            Text(
+                text = loc,
+                color = palette.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (nearest.remark.isNotBlank()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "备注：${nearest.remark}",
+                color = palette.textTertiary,
+                fontSize = 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -566,158 +711,6 @@ private fun ExamListRow(
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold
         )
-    }
-}
-
-@Composable
-private fun GradesSubView(
-    grades: GradeSnapshot,
-    selectedSemesterId: String?,
-    onSelectSemester: (String?) -> Unit,
-    hideScores: Boolean,
-    onToggleHideScores: () -> Unit,
-    liquidGlassEnabled: Boolean
-) {
-    val palette = LocalGlassPalette.current
-    val activeSemester = remember(grades, selectedSemesterId) {
-        if (selectedSemesterId == null) null else grades.semesters.firstOrNull { it.id == selectedSemesterId }
-    }
-    val displayedLessons = remember(grades, activeSemester) {
-        activeSemester?.lessons ?: grades.allLessons()
-    }
-    val summaryGp = activeSemester?.displayGp() ?: grades.displayTotalGp()
-    val summaryCredits = activeSemester?.displayCredits() ?: grades.displayTotalCredits()
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        if (grades.semesters.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .iosCardSurface(liquidGlassEnabled = liquidGlassEnabled, cornerRadius = 20.dp)
-                    .padding(horizontal = 20.dp, vertical = 32.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "暂无成绩记录",
-                        color = palette.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "下拉即可从教务系统同步各学期成绩与绩点。",
-                        color = palette.textSecondary,
-                        fontSize = 13.sp
-                    )
-                }
-            }
-            return
-        }
-
-        // Semester Filter Pills
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            SemesterFilterChip(
-                label = "全部学期",
-                selected = selectedSemesterId == null,
-                onClick = { onSelectSemester(null) }
-            )
-            grades.semesters.forEach { sem ->
-                SemesterFilterChip(
-                    label = sem.code.ifBlank { "学期 ${sem.id}" },
-                    selected = selectedSemesterId == sem.id,
-                    onClick = { onSelectSemester(sem.id) }
-                )
-            }
-        }
-
-        // Minimalist GPA Overview Card with One-Tap Privacy Eye Toggle
-        val cardShape = RoundedCornerShape(20.dp)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(cardShape)
-                .background(palette.solidCard)
-                .border(BorderStroke(0.5.dp, palette.solidCardBorder), cardShape)
-                .padding(horizontal = 18.dp, vertical = 15.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = activeSemester?.code ?: "全部学期概览",
-                    color = palette.textSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(
-                    onClick = onToggleHideScores,
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        imageVector = if (hideScores) IosIcons.EyeSlash else IosIcons.Eye,
-                        contentDescription = if (hideScores) "显示成绩" else "隐藏成绩",
-                        tint = palette.textSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                GradeStatColumn(
-                    label = "平均绩点",
-                    value = if (hideScores) "•••" else summaryGp,
-                    accent = true
-                )
-                GradeStatColumn(
-                    label = "已修学分",
-                    value = if (hideScores) "••" else summaryCredits,
-                    accent = false
-                )
-                GradeStatColumn(
-                    label = "科目数",
-                    value = displayedLessons.size.toString(),
-                    accent = false
-                )
-            }
-        }
-
-        // Grades Inset Grouped List
-        val listShape = RoundedCornerShape(18.dp)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(listShape)
-                .background(palette.solidCard)
-                .border(BorderStroke(0.5.dp, palette.solidCardBorder), listShape)
-        ) {
-            displayedLessons.forEachIndexed { idx, lesson ->
-                GradeLessonRow(
-                    lesson = lesson,
-                    hideScores = hideScores
-                )
-                if (idx < displayedLessons.lastIndex) {
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = palette.separator,
-                        modifier = Modifier.padding(start = 16.dp)
-                    )
-                }
-            }
-        }
     }
 }
 

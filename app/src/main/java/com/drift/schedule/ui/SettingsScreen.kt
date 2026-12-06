@@ -803,10 +803,16 @@ private fun AccountSettingsContent(
                 label = "密码",
                 value = password,
                 onValueChange = { password = it },
-                placeholder = if (state.credentials.hasPasswordCredentials) "已加密保存（留空沿用）" else "请输入密码",
+                placeholder = if (state.credentials.hasActiveToken) "已有登录凭证（留空沿用）" else "仅换取凭证，不保存密码",
                 visualTransformation = PasswordVisualTransformation()
             )
         }
+        Text(
+            text = "安全说明：本地仅加密保存登录凭证（Token），绝不存储密码；凭证失效时重新验证即可。",
+            fontSize = 11.sp,
+            color = palette.textTertiary,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
 
         Button(
             onClick = {

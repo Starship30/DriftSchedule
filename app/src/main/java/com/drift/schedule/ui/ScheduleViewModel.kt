@@ -27,6 +27,7 @@ import com.drift.schedule.data.ScheduleRepository
 import com.drift.schedule.data.ScheduleShareClient
 import com.drift.schedule.data.SchoolSyncClient
 import com.drift.schedule.data.ShareCodeResult
+import com.drift.schedule.data.SyncDiagnosticLog
 import com.drift.schedule.data.SyncResult
 import com.drift.schedule.data.UtilityRepository
 import com.drift.schedule.data.UtilitySnapshot
@@ -1063,36 +1064,89 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun wipeAccountDataInMemoryAndDisk() {
+        syncClient.clearInMemorySession()
+        utilityClient.clearInMemorySession()
+        credentialStore.clearWebVpnSession()
+        utilityRepository.clear()
+        examRepository.clear()
+        gradeRepository.clear()
+        appPreferences.customDormLabel = ""
+        appPreferences.selectedDormRoomId = ""
+        SyncDiagnosticLog.clear()
+    }
+
     fun saveAccountAndSync(username: String, password: String) {
         val cleanUser = username.trim()
         val existing = credentialStore.getCredentials()
-        val effectivePass = if (password.isNotEmpty()) password else if (cleanUser == existing.username) existing.password else ""
 
-        if (cleanUser.isEmpty() || effectivePass.isEmpty()) {
-            _uiState.update { it.copy(snackbarMessage = "请填写学号和密码。") }
+        if (cleanUser.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "请填写学号。") }
+            return
+        }
+        if (password.isEmpty()) {
+            if (cleanUser == existing.username && existing.hasActiveToken) {
+                syncNow()
+            } else {
+                _uiState.update { it.copy(snackbarMessage = "请输入密码以换取登录凭证（本机不会保存密码）。") }
+            }
             return
         }
 
         val isSwitchingAccount = existing.username.isNotBlank() && cleanUser != existing.username
         if (isSwitchingAccount) {
-            utilityRepository.clear()
-            examRepository.clear()
-            gradeRepository.clear()
-            appPreferences.customDormLabel = ""
-            appPreferences.selectedDormRoomId = ""
+            wipeAccountDataInMemoryAndDisk()
+        } else {
+            syncClient.clearInMemorySession()
+            utilityClient.clearInMemorySession()
         }
-        credentialStore.saveAccount(cleanUser, password, appPreferences.manualSemesterStartOverride.orEmpty())
-        _uiState.update {
-            it.copy(
-                credentials = credentialStore.getCredentials(),
-                utility = if (isSwitchingAccount) UtilitySnapshot() else it.utility,
-                exams = if (isSwitchingAccount) ExamSnapshot() else it.exams,
-                grades = if (isSwitchingAccount) GradeSnapshot() else it.grades,
-                customDormLabel = if (isSwitchingAccount) "" else it.customDormLabel,
-                selectedDormRoomId = if (isSwitchingAccount) "" else it.selectedDormRoomId
-            )
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isSyncing = true,
+                    syncProgress = "正在换取登录凭证…",
+                    utility = if (isSwitchingAccount) UtilitySnapshot() else it.utility,
+                    exams = if (isSwitchingAccount) ExamSnapshot() else it.exams,
+                    grades = if (isSwitchingAccount) GradeSnapshot() else it.grades,
+                    customDormLabel = if (isSwitchingAccount) "" else it.customDormLabel,
+                    selectedDormRoomId = if (isSwitchingAccount) "" else it.selectedDormRoomId
+                )
+            }
+            val result = syncClient.loginWithPasswordAndSync(cleanUser, password) { progress ->
+                _uiState.update { it.copy(syncProgress = progress) }
+            }
+            when (result) {
+                is SyncResult.Success -> {
+                    appPreferences.lastAutoSyncMillis = System.currentTimeMillis()
+                    _uiState.update {
+                        it.copy(
+                            cached = result.schedule,
+                            credentials = credentialStore.getCredentials(),
+                            isSyncing = false,
+                            syncProgress = "",
+                            isOfflineMode = false,
+                            hasManualSemesterStartOverride = repository.hasSemesterStartOverride(),
+                            snackbarMessage = result.note ?: "已保存登录凭证并同步课表（${result.schedule.schedule.courses.size} 组课程）。"
+                        )
+                    }
+                    pushMyScheduleSilentlyIfEnabled(result.schedule.rawJson)
+                    refreshUtilityBalances(silent = true)
+                    refreshAcademic(silent = true)
+                    WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+                }
+                is SyncResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            credentials = credentialStore.getCredentials(),
+                            isSyncing = false,
+                            syncProgress = "",
+                            snackbarMessage = result.message
+                        )
+                    }
+                }
+            }
         }
-        syncNow()
     }
 
     fun sendSmsCode(mobile: String) {
@@ -1149,8 +1203,25 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { it.copy(snackbarMessage = "请先获取验证码并输入收到的短信验证码。") }
             return
         }
+        val existingMobile = credentialStore.getCredentials().mobile
+        val isSwitchingMobile = existingMobile.isNotBlank() && cleanMobile != existingMobile
+        if (isSwitchingMobile) {
+            wipeAccountDataInMemoryAndDisk()
+        } else {
+            syncClient.clearInMemorySession()
+            utilityClient.clearInMemorySession()
+        }
+
         viewModelScope.launch {
-            _uiState.update { it.copy(isSyncing = true, syncProgress = "正在校验验证码…") }
+            _uiState.update {
+                it.copy(
+                    isSyncing = true,
+                    syncProgress = "正在校验验证码…",
+                    utility = if (isSwitchingMobile) UtilitySnapshot() else it.utility,
+                    exams = if (isSwitchingMobile) ExamSnapshot() else it.exams,
+                    grades = if (isSwitchingMobile) GradeSnapshot() else it.grades
+                )
+            }
             val result = syncClient.loginWithSmsCode(cleanMobile, cleanCode, smsNonce) { stage ->
                 _uiState.update { it.copy(syncProgress = stage) }
             }
@@ -1309,14 +1380,10 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
     fun clearCredentialsAndCache() {
         viewModelScope.launch {
             val demo = withContext(Dispatchers.IO) {
+                wipeAccountDataInMemoryAndDisk()
                 credentialStore.clearAll()
                 appPreferences.clearSyncOverride()
-                appPreferences.customDormLabel = ""
-                appPreferences.selectedDormRoomId = ""
                 repository.clearUserCache()
-                utilityRepository.clear()
-                examRepository.clear()
-                gradeRepository.clear()
                 repository.loadDemoSchedule()
             }
             _uiState.update {

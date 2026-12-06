@@ -23,7 +23,9 @@
 
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density"
             android:exported="true"
+            android:resizeableActivity="true"
             android:theme="@style/Theme.DriftSchedule">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

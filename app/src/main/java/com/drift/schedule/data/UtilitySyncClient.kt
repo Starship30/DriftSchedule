@@ -99,6 +99,11 @@ class UtilitySyncClient(
     @Volatile
     private var cachedUseWebVpn: Boolean = false
 
+    fun clearInMemorySession() {
+        cachedScaToken = ""
+        cachedUseWebVpn = false
+    }
+
     private suspend fun ensureZhnySession(): Pair<String, Boolean> {
         if (cachedScaToken.isNotBlank()) return cachedScaToken to cachedUseWebVpn
         val idToken = schoolSyncClient.ensureValidIdToken().getOrElse { err ->

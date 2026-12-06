@@ -133,9 +133,21 @@ class CredentialStore(context: Context) {
             .apply()
     }
 
+    fun saveTokenSession(newUsername: String, newIdToken: String, newRefreshToken: String) {
+        prefs.edit()
+            .putString(KEY_USERNAME, newUsername.trim())
+            .remove(KEY_PASSWORD)
+            .putString(KEY_ID_TOKEN, newIdToken)
+            .putString(KEY_REFRESH_TOKEN, newRefreshToken)
+            .remove(KEY_TOKEN)
+            .putBoolean(KEY_AUTH_BLOCKED, false)
+            .apply()
+    }
+
     fun saveSmsSession(newMobile: String, newIdToken: String, newRefreshToken: String) {
         prefs.edit()
             .putString(KEY_MOBILE, newMobile.trim())
+            .remove(KEY_PASSWORD)
             .putString(KEY_ID_TOKEN, newIdToken)
             .putString(KEY_REFRESH_TOKEN, newRefreshToken)
             .remove(KEY_TOKEN)
