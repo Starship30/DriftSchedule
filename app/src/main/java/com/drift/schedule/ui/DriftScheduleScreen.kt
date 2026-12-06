@@ -128,6 +128,7 @@ import com.drift.schedule.ui.theme.CoursePalette
 import com.drift.schedule.ui.theme.FloatingGlassBar
 import com.drift.schedule.ui.theme.IosIcons
 import com.drift.schedule.ui.theme.IosPillTextField
+import com.drift.schedule.ui.theme.LiquidGlassSupport
 import com.drift.schedule.ui.theme.LocalGlassPalette
 import com.drift.schedule.ui.theme.iosCardSurface
 import java.time.DayOfWeek
@@ -199,11 +200,15 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                         tabBackdropRootOffset = coords.positionInRoot()
                     }
                     .drawWithContent {
-                        tabBackdropLayer.record {
-                            drawRect(palette.background)
+                        if (state.liquidGlassEnabled && LiquidGlassSupport.isAgslSupported) {
+                            tabBackdropLayer.record {
+                                drawRect(palette.background)
+                                this@drawWithContent.drawContent()
+                            }
+                            drawLayer(tabBackdropLayer)
+                        } else {
                             this@drawWithContent.drawContent()
                         }
-                        drawLayer(tabBackdropLayer)
                     },
                 contentAlignment = Alignment.TopCenter
             ) {
@@ -663,11 +668,15 @@ private fun ScheduleMainPage(
                     listRootOffset = coords.positionInRoot()
                 }
                 .drawWithContent {
-                    contentLayer.record {
-                        drawRect(palette.background)
+                    if (state.liquidGlassEnabled && LiquidGlassSupport.isAgslSupported) {
+                        contentLayer.record {
+                            drawRect(palette.background)
+                            this@drawWithContent.drawContent()
+                        }
+                        drawLayer(contentLayer)
+                    } else {
                         this@drawWithContent.drawContent()
                     }
-                    drawLayer(contentLayer)
                 },
             contentPadding = PaddingValues(
                 start = 16.dp,

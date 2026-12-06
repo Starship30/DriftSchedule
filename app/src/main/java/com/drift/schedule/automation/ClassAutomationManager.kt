@@ -602,9 +602,10 @@ object ClassAutomationManager {
     ): LocalDateTime? {
         val candidates = mutableListOf<LocalDateTime>()
 
-        // During active or pre-class window, refresh every minute for live progress bar
+        // During active or pre-class window, refresh progress bar every 5 minutes
+        // (native Chronometer already ticks the countdown clock every second at zero CPU cost!)
         if (ongoingStatus && (activeClass != null || preClass != null)) {
-            candidates.add(now.plusMinutes(1).withSecond(2).withNano(0))
+            candidates.add(now.plusMinutes(5).withSecond(2).withNano(0))
         }
 
         for (event in events) {

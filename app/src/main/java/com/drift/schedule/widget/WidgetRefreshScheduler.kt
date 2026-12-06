@@ -303,11 +303,32 @@ object WidgetRefreshScheduler {
 
     suspend fun updateAllWidgets(context: Context) {
         val appContext = context.applicationContext
-        runCatching { DriftWidget2x2().updateAll(appContext) }
-        runCatching { DriftScheduleWidget().updateAll(appContext) }
-        runCatching { DriftWidget4x4().updateAll(appContext) }
-        runCatching { DriftUtilityWidget().updateAll(appContext) }
-        runCatching { DriftExamWidget().updateAll(appContext) }
+        val manager = GlanceAppWidgetManager(appContext)
+        runCatching {
+            if (manager.getGlanceIds(DriftWidget2x2::class.java).isNotEmpty()) {
+                DriftWidget2x2().updateAll(appContext)
+            }
+        }
+        runCatching {
+            if (manager.getGlanceIds(DriftScheduleWidget::class.java).isNotEmpty()) {
+                DriftScheduleWidget().updateAll(appContext)
+            }
+        }
+        runCatching {
+            if (manager.getGlanceIds(DriftWidget4x4::class.java).isNotEmpty()) {
+                DriftWidget4x4().updateAll(appContext)
+            }
+        }
+        runCatching {
+            if (manager.getGlanceIds(DriftUtilityWidget::class.java).isNotEmpty()) {
+                DriftUtilityWidget().updateAll(appContext)
+            }
+        }
+        runCatching {
+            if (manager.getGlanceIds(DriftExamWidget::class.java).isNotEmpty()) {
+                DriftExamWidget().updateAll(appContext)
+            }
+        }
         runCatching { ClassAutomationManager.evaluateAndSchedule(appContext) }
     }
 
