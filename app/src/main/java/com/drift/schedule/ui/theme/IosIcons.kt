@@ -747,4 +747,179 @@ object IosIcons {
             }
         }
     }
+
+    /** SF `building.2` */
+    val Building: ImageVector by lazy {
+        sfIcon("IosBuilding") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.65f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4.5f, 20.5f)
+                lineTo(19.5f, 20.5f)
+                moveTo(6f, 20.5f)
+                lineTo(6f, 4.5f)
+                lineTo(14f, 4.5f)
+                lineTo(14f, 20.5f)
+                moveTo(14f, 9.5f)
+                lineTo(18.5f, 9.5f)
+                lineTo(18.5f, 20.5f)
+                moveTo(8.8f, 8f)
+                lineTo(8.8f, 8.2f)
+                moveTo(11.2f, 8f)
+                lineTo(11.2f, 8.2f)
+                moveTo(8.8f, 11.5f)
+                lineTo(8.8f, 11.7f)
+                moveTo(11.2f, 11.5f)
+                lineTo(11.2f, 11.7f)
+                moveTo(8.8f, 15f)
+                lineTo(8.8f, 15.2f)
+                moveTo(11.2f, 15f)
+                lineTo(11.2f, 15.2f)
+            }
+        }
+    }
+
+    /** SF `snowflake` */
+    val Snowflake: ImageVector by lazy {
+        sfIcon("IosSnowflake") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.65f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 3f)
+                lineTo(12f, 21f)
+                moveTo(4.2f, 7.5f)
+                lineTo(19.8f, 16.5f)
+                moveTo(19.8f, 7.5f)
+                lineTo(4.2f, 16.5f)
+                moveTo(9.8f, 4.8f)
+                lineTo(12f, 7f)
+                lineTo(14.2f, 4.8f)
+                moveTo(9.8f, 19.2f)
+                lineTo(12f, 17f)
+                lineTo(14.2f, 19.2f)
+            }
+        }
+    }
+
+    /** SF `sparkles` */
+    val Sparkles: ImageVector by lazy {
+        sfIcon("IosSparkles") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.65f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(11f, 3.5f)
+                lineTo(12.6f, 8.4f)
+                lineTo(17.5f, 10f)
+                lineTo(12.6f, 11.6f)
+                lineTo(11f, 16.5f)
+                lineTo(9.4f, 11.6f)
+                lineTo(4.5f, 10f)
+                lineTo(9.4f, 8.4f)
+                close()
+                moveTo(17.5f, 14.5f)
+                lineTo(18.3f, 16.7f)
+                lineTo(20.5f, 17.5f)
+                lineTo(18.3f, 18.3f)
+                lineTo(17.5f, 20.5f)
+                lineTo(16.7f, 18.3f)
+                lineTo(14.5f, 17.5f)
+                lineTo(16.7f, 16.7f)
+                close()
+            }
+        }
+    }
+
+    /** SF `arrow.up.arrow.down` */
+    val ArrowUpDown: ImageVector by lazy {
+        sfIcon("IosArrowUpDown") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.75f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(8.5f, 19f)
+                lineTo(8.5f, 5f)
+                moveTo(5.5f, 8f)
+                lineTo(8.5f, 5f)
+                lineTo(11.5f, 8f)
+                moveTo(15.5f, 5f)
+                lineTo(15.5f, 19f)
+                moveTo(12.5f, 16f)
+                lineTo(15.5f, 19f)
+                lineTo(18.5f, 16f)
+            }
+        }
+    }
+
+    /** SF `camera.fill` */
+    val Camera: ImageVector by lazy {
+        sfIcon("IosCamera") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.65f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 8.5f)
+                lineTo(7.5f, 8.5f)
+                lineTo(9f, 6.2f)
+                lineTo(15f, 6.2f)
+                lineTo(16.5f, 8.5f)
+                lineTo(20f, 8.5f)
+                lineTo(20f, 18.5f)
+                lineTo(4f, 18.5f)
+                close()
+                moveTo(12f, 10.8f)
+                arcTo(2.7f, 2.7f, 0f, true, true, 11.99f, 10.8f)
+            }
+        }
+    }
+
+    /** SF `rotate.left` */
+    val RotateLeft: ImageVector by lazy {
+        sfIcon("IosRotateLeft") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.75f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(7.5f, 6.5f)
+                lineTo(4.5f, 9.5f)
+                lineTo(7.5f, 12.5f)
+                moveTo(5f, 9.5f)
+                lineTo(14f, 9.5f)
+                arcTo(5.5f, 5.5f, 0f, true, true, 9.5f, 18.5f)
+            }
+        }
+    }
+
+    /** SF `rotate.right` */
+    val RotateRight: ImageVector by lazy {
+        sfIcon("IosRotateRight") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.75f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(16.5f, 6.5f)
+                lineTo(19.5f, 9.5f)
+                lineTo(16.5f, 12.5f)
+                moveTo(19f, 9.5f)
+                lineTo(10f, 9.5f)
+                arcTo(5.5f, 5.5f, 0f, true, false, 14.5f, 18.5f)
+            }
+        }
+    }
 }

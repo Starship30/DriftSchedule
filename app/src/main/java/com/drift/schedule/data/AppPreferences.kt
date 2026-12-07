@@ -68,6 +68,14 @@ class AppPreferences(context: Context) {
         get() = prefs.getFloat(KEY_WIDGET_BG_DIM_ALPHA, 0.38f).coerceIn(0f, 0.78f)
         set(value) = prefs.edit().putFloat(KEY_WIDGET_BG_DIM_ALPHA, value.coerceIn(0f, 0.78f)).apply()
 
+    var mainBgDimAlpha: Float
+        get() = prefs.getFloat(KEY_MAIN_BG_DIM_ALPHA, 0.25f).coerceIn(0f, 0.78f)
+        set(value) = prefs.edit().putFloat(KEY_MAIN_BG_DIM_ALPHA, value.coerceIn(0f, 0.78f)).apply()
+
+    var mainBgBlurRadius: Float
+        get() = prefs.getFloat(KEY_MAIN_BG_BLUR_RADIUS, 0f).coerceIn(0f, 25f)
+        set(value) = prefs.edit().putFloat(KEY_MAIN_BG_BLUR_RADIUS, value.coerceIn(0f, 25f)).apply()
+
     var autoMuteEnabled: Boolean
         get() = prefs.getBoolean(KEY_AUTO_MUTE_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_MUTE_ENABLED, value).apply()
@@ -103,6 +111,10 @@ class AppPreferences(context: Context) {
     var utilityLowThreshold: Float
         get() = prefs.getFloat(KEY_UTILITY_LOW_THRESHOLD, 10f).coerceIn(1f, 100f)
         set(value) = prefs.edit().putFloat(KEY_UTILITY_LOW_THRESHOLD, value.coerceIn(1f, 100f)).apply()
+
+    var utilityWaterLowThreshold: Float
+        get() = prefs.getFloat(KEY_UTILITY_WATER_LOW_THRESHOLD, 3.0f).coerceIn(0.5f, 20f)
+        set(value) = prefs.edit().putFloat(KEY_UTILITY_WATER_LOW_THRESHOLD, value.coerceIn(0.5f, 20f)).apply()
 
     var lastUtilityAlertMillis: Long
         get() = prefs.getLong(KEY_LAST_UTILITY_ALERT_MILLIS, 0L)
@@ -172,6 +184,9 @@ class AppPreferences(context: Context) {
         private const val KEY_PARTNER_UPDATED_AT = "partner_updated_at"
         private const val KEY_PARTNER_SHARE_STOPPED = "partner_share_stopped"
         private const val KEY_WIDGET_BG_DIM_ALPHA = "widget_bg_dim_alpha"
+        private const val KEY_MAIN_BG_DIM_ALPHA = "main_bg_dim_alpha"
+        private const val KEY_MAIN_BG_BLUR_RADIUS = "main_bg_blur_radius"
+        private const val KEY_UTILITY_WATER_LOW_THRESHOLD = "utility_water_low_threshold"
         private const val KEY_AUTO_MUTE_ENABLED = "auto_mute_enabled"
         private const val KEY_ONGOING_STATUS_ENABLED = "ongoing_status_enabled"
         private const val KEY_COURSE_COLOR_THEME = "course_color_theme"

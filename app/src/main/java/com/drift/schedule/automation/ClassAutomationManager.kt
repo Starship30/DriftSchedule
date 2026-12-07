@@ -366,12 +366,13 @@ object ClassAutomationManager {
         if (!prefs.utilityLowAlertEnabled || !hasNotificationPermission(appContext)) return
 
         val userThreshold = prefs.utilityLowThreshold.toDouble()
+        val waterThreshold = prefs.utilityWaterLowThreshold.toDouble()
         val warnings = mutableListOf<String>()
         for (meter in snapshot.meters) {
             val meterThreshold = if (meter.isWater) {
-                minOf(userThreshold, com.drift.schedule.data.UtilityMeter.LOW_WATER_THRESHOLD)
+                waterThreshold
             } else {
-                maxOf(userThreshold, com.drift.schedule.data.UtilityMeter.LOW_ELEC_THRESHOLD)
+                userThreshold
             }
             if (meter.surplus < meterThreshold) {
                 warnings.add("${meter.shortLabel}仅剩 ${meter.surplusText}${meter.unit}")

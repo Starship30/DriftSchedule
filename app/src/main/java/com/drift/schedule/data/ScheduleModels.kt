@@ -33,8 +33,18 @@ data class CourseRule(
     val endSection: Int,
     val weekday: Int, // 1 = Monday .. 7 = Sunday
     val weeks: List<Int>,
-    val parity: WeekParity = WeekParity.ALL
-)
+    val parity: WeekParity = WeekParity.ALL,
+    val originCourseKey: String? = null,
+    val colorIndexOverride: Int? = null,
+    val overrideId: String? = null,
+    val isCustom: Boolean = false
+) {
+    val stableCourseKey: String
+        get() = originCourseKey ?: "$title|$weekday|$startSection"
+
+    val isLocallyModified: Boolean
+        get() = overrideId != null || isCustom
+}
 
 data class CourseEvent(
     val rule: CourseRule,
@@ -89,8 +99,8 @@ data class ParsedSchedule(
             }
             .mapNotNull { c ->
                 val range = ranges.firstOrNull { it.startSection == c.startSection && it.endSection == c.endSection }
-                var startMin = periods[c.startSection]?.startMinutes ?: -1
-                var endMin = periods[c.endSection]?.endMinutes ?: -1
+                var startMin = periods[c.startSection]?.startMinutes ?: DEFAULT_COLLEGE_PERIODS[c.startSection]?.startMinutes ?: -1
+                var endMin = periods[c.endSection]?.endMinutes ?: DEFAULT_COLLEGE_PERIODS[c.endSection]?.endMinutes ?: -1
                 if (startMin < 0 || endMin < 0) {
                     if (range != null) {
                         startMin = range.startMinutes
@@ -180,3 +190,19 @@ fun formatTime(time: LocalTime): String {
 fun formatMinutes(minutes: Int): String {
     return "%02d:%02d".format(minutes / 60, minutes % 60)
 }
+
+/** HanShan Normal University official 1–12 section fallback timetable. */
+val DEFAULT_COLLEGE_PERIODS: Map<Int, PeriodTime> = mapOf(
+    1 to PeriodTime(1, 7 * 60 + 50, 8 * 60 + 35),
+    2 to PeriodTime(2, 8 * 60 + 45, 9 * 60 + 30),
+    3 to PeriodTime(3, 9 * 60 + 50, 10 * 60 + 35),
+    4 to PeriodTime(4, 10 * 60 + 45, 11 * 60 + 30),
+    5 to PeriodTime(5, 11 * 60 + 40, 12 * 60 + 25),
+    6 to PeriodTime(6, 14 * 60 + 0, 14 * 60 + 45),
+    7 to PeriodTime(7, 14 * 60 + 55, 15 * 60 + 40),
+    8 to PeriodTime(8, 16 * 60 + 0, 16 * 60 + 45),
+    9 to PeriodTime(9, 16 * 60 + 55, 17 * 60 + 40),
+    10 to PeriodTime(10, 19 * 60 + 15, 20 * 60 + 0),
+    11 to PeriodTime(11, 20 * 60 + 10, 20 * 60 + 55),
+    12 to PeriodTime(12, 21 * 60 + 5, 21 * 60 + 50)
+)

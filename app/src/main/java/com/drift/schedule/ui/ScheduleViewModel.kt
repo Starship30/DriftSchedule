@@ -24,6 +24,8 @@ import com.drift.schedule.data.GradeRepository
 import com.drift.schedule.data.GradeSnapshot
 import com.drift.schedule.data.NoteScope
 import com.drift.schedule.data.PartnerSyncFetchResult
+import com.drift.schedule.data.ScheduleOverride
+import com.drift.schedule.data.ScheduleOverrideRepository
 import com.drift.schedule.data.ScheduleParser
 import com.drift.schedule.data.ScheduleRepository
 import com.drift.schedule.data.ScheduleShareClient
@@ -69,6 +71,12 @@ data class ScheduleUiState(
     val isRefreshingUtility: Boolean = false,
     val utilityLowAlertEnabled: Boolean = true,
     val utilityLowThreshold: Float = 10f,
+    val utilityWaterLowThreshold: Float = 3.0f,
+    val overrides: List<ScheduleOverride> = emptyList(),
+    val hasMainBg: Boolean = false,
+    val mainBgDimAlpha: Float = 0.25f,
+    val mainBgBlurRadius: Float = 0f,
+    val mainBgVersion: Long = 0L,
     val customDormLabel: String = "",
     val selectedDormRoomId: String = "",
     val selectedDate: LocalDate = LocalDate.now(),
@@ -106,6 +114,7 @@ data class ScheduleUiState(
 class ScheduleViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = ScheduleRepository(application)
+    private val overrideRepository = ScheduleOverrideRepository(application)
     private val noteRepository = CourseNoteRepository(application)
     private val utilityRepository = UtilityRepository(application)
     private val examRepository = ExamRepository(application)
@@ -135,6 +144,14 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             themeMode = appPreferences.themeMode,
             utilityLowAlertEnabled = appPreferences.utilityLowAlertEnabled,
             utilityLowThreshold = appPreferences.utilityLowThreshold,
+            utilityWaterLowThreshold = appPreferences.utilityWaterLowThreshold,
+            overrides = overrideRepository.load(),
+            hasMainBg = WidgetBackgroundStore.hasMainBackground(application),
+            mainBgDimAlpha = appPreferences.mainBgDimAlpha,
+            mainBgBlurRadius = appPreferences.mainBgBlurRadius,
+            mainBgVersion = if (WidgetBackgroundStore.hasMainBackground(application)) {
+                WidgetBackgroundStore.mainBackgroundFile(application).lastModified()
+            } else 0L,
             customDormLabel = appPreferences.customDormLabel,
             selectedDormRoomId = appPreferences.selectedDormRoomId,
             selectedDate = LocalDate.now(),
@@ -988,6 +1005,174 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             accentColor = android.graphics.Color.parseColor("#007AFF"),
             targetTab = MainActivity.TAB_SCHEDULE
         )
+    }
+
+    fun setUtilityWaterLowThreshold(value: Float) {
+        val clean = value.coerceIn(0.5f, 20f)
+        appPreferences.utilityWaterLowThreshold = clean
+        _uiState.update { it.copy(utilityWaterLowThreshold = clean) }
+    }
+
+    fun addOrUpdateOverride(override: ScheduleOverride, toast: String? = "已保存本地课表调整") {
+        viewModelScope.launch {
+            val (updatedOverrides, reloaded) = withContext(Dispatchers.IO) {
+                val list = overrideRepository.addOrUpdate(override)
+                list to repository.loadSchedule()
+            }
+            _uiState.update {
+                it.copy(
+                    cached = reloaded,
+                    overrides = updatedOverrides,
+                    snackbarMessage = toast
+                )
+            }
+            WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+            ClassAutomationManager.evaluateAndSchedule(getApplication())
+        }
+    }
+
+    fun removeOverride(id: String) {
+        viewModelScope.launch {
+            val (updatedOverrides, reloaded) = withContext(Dispatchers.IO) {
+                val list = overrideRepository.removeById(id)
+                list to repository.loadSchedule()
+            }
+            _uiState.update {
+                it.copy(
+                    cached = reloaded,
+                    overrides = updatedOverrides,
+                    snackbarMessage = "已还原该条调整"
+                )
+            }
+            WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+            ClassAutomationManager.evaluateAndSchedule(getApplication())
+        }
+    }
+
+    fun resetCourseToDefault(courseKey: String) {
+        viewModelScope.launch {
+            val (updatedOverrides, reloaded) = withContext(Dispatchers.IO) {
+                val list = overrideRepository.removeForCourseKey(courseKey)
+                list to repository.loadSchedule()
+            }
+            _uiState.update {
+                it.copy(
+                    cached = reloaded,
+                    overrides = updatedOverrides,
+                    snackbarMessage = "已恢复该课程教务默认安排"
+                )
+            }
+            WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+            ClassAutomationManager.evaluateAndSchedule(getApplication())
+        }
+    }
+
+    fun clearAllOverrides() {
+        viewModelScope.launch {
+            val (updatedOverrides, reloaded) = withContext(Dispatchers.IO) {
+                val list = overrideRepository.clearAll()
+                list to repository.loadSchedule()
+            }
+            _uiState.update {
+                it.copy(
+                    cached = reloaded,
+                    overrides = updatedOverrides,
+                    snackbarMessage = "已清空全部本地课表调整"
+                )
+            }
+            WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+            ClassAutomationManager.evaluateAndSchedule(getApplication())
+        }
+    }
+
+    fun exportMergedScheduleJson(): String = repository.exportMergedJson()
+
+    fun saveMainBackgroundBitmap(bitmap: Bitmap) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                WidgetBackgroundStore.saveMainBitmap(getApplication(), bitmap)
+            }
+            result.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        hasMainBg = true,
+                        mainBgVersion = System.currentTimeMillis(),
+                        snackbarMessage = "已设置主页面课表壁纸"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(snackbarMessage = "保存主课表壁纸失败：${err.message ?: "请重试"}")
+                }
+            }
+        }
+    }
+
+    fun setMainBgDimAlpha(alpha: Float) {
+        val clean = alpha.coerceIn(0f, 0.78f)
+        appPreferences.mainBgDimAlpha = clean
+        _uiState.update { it.copy(mainBgDimAlpha = clean) }
+    }
+
+    fun setMainBgBlurRadius(blur: Float) {
+        val clean = blur.coerceIn(0f, 25f)
+        appPreferences.mainBgBlurRadius = clean
+        _uiState.update { it.copy(mainBgBlurRadius = clean) }
+    }
+
+    fun clearMainBackground() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                WidgetBackgroundStore.clearMainBackground(getApplication())
+            }
+            _uiState.update {
+                it.copy(
+                    hasMainBg = false,
+                    mainBgVersion = System.currentTimeMillis(),
+                    snackbarMessage = "已恢复默认纯色课表背景"
+                )
+            }
+        }
+    }
+
+    fun rescheduleAllNotifications() {
+        ClassAutomationManager.evaluateAndSchedule(getApplication())
+        _uiState.update { it.copy(snackbarMessage = "已重新排程未来 7 天课前与考试本地通知") }
+    }
+
+    fun syncFullSemesterNow() {
+        if (_uiState.value.isSyncing) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncing = true, syncProgress = "正在全量同步整学期课表…") }
+            val result = syncClient.synchronize(manual = true, fullSync = true) { stage ->
+                _uiState.update { it.copy(syncProgress = stage) }
+            }
+            when (result) {
+                is SyncResult.Success -> {
+                    val fresh = withContext(Dispatchers.IO) { repository.loadSchedule() }
+                    _uiState.update {
+                        it.copy(
+                            cached = fresh,
+                            isSyncing = false,
+                            syncProgress = "",
+                            isOfflineMode = false,
+                            snackbarMessage = result.note ?: "整学期课表全量同步完成"
+                        )
+                    }
+                    WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+                    ClassAutomationManager.evaluateAndSchedule(getApplication())
+                }
+                is SyncResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            isSyncing = false,
+                            syncProgress = "",
+                            snackbarMessage = result.message
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun acceptDisclaimer() {

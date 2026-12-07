@@ -263,6 +263,7 @@ class SchoolSyncClient(
 
     suspend fun synchronize(
         manual: Boolean = true,
+        fullSync: Boolean = false,
         onProgress: (String) -> Unit = {}
     ): SyncResult = withContext(Dispatchers.IO) {
         if (manual) {
@@ -371,15 +372,31 @@ class SchoolSyncClient(
                 throw SyncException("data", "学期起止日期范围异常。")
             }
 
+            // Fast sync: when user already has a valid cache for the same semester and fullSync is false,
+            // start fetching from current week's Monday through semester end while preserving historical weeks.
+            val currentWeekMonday = ScheduleParser.alignToMonday(today)
+            val existingCacheForMerge = if (!fullSync && repository.hasUserCache()) {
+                runCatching {
+                    val existing = repository.loadSchedule()
+                    val existingJson = JSONObject(existing.rawJson)
+                    val sameSemester = existingJson.optString("semesterId", "") == semesterId ||
+                        (existing.schedule.semesterCode.isNotBlank() && existing.schedule.semesterCode == selected.optString("code", ""))
+                    if (sameSemester && currentWeekMonday.isAfter(queryStart) && !currentWeekMonday.isAfter(queryEnd)) {
+                        existingJson
+                    } else null
+                }.getOrNull()
+            } else null
+
+            val fetchStart = if (existingCacheForMerge != null) currentWeekMonday else queryStart
             val allRows = mutableListOf<JSONObject>()
-            var cursor = queryStart
+            var cursor = fetchStart
             while (!cursor.isAfter(queryEnd)) {
                 val weekNum = (ChronoUnit.DAYS.between(queryStart, cursor) / 7L).toInt() + 1
                 currentStage = if (useWebVpn) "读取第 $weekNum 周课表（公网）" else "读取第 $weekNum 周课表"
                 onProgress(currentStage)
 
-                if (cursor != queryStart) {
-                    delay(300L)
+                if (cursor != fetchStart) {
+                    delay(220L)
                 }
                 val weekEnd = minOfDate(cursor.plusDays(6), queryEnd)
                 val weekRaw = apiCall(
@@ -440,6 +457,33 @@ class SchoolSyncClient(
                 endDate = effectiveEndDate,
                 rows = allRows
             )
+            // Merge historical weeks (< currentWeek) from previous cache when running fast sync
+            if (existingCacheForMerge != null) {
+                val cutoffWeek = (ChronoUnit.DAYS.between(startDate, fetchStart) / 7L).toInt() + 1
+                val prevCourses = existingCacheForMerge.optJSONArray("courses")
+                val newCourses = normalizedRoot.optJSONArray("courses")
+                if (prevCourses != null && newCourses != null && cutoffWeek > 1) {
+                    val mergedCourses = JSONArray()
+                    for (i in 0 until newCourses.length()) {
+                        mergedCourses.put(newCourses.getJSONObject(i))
+                    }
+                    for (i in 0 until prevCourses.length()) {
+                        val oldCourse = prevCourses.optJSONObject(i) ?: continue
+                        val oldWeeks = oldCourse.optJSONArray("weeks") ?: continue
+                        val keptWeeks = JSONArray()
+                        for (j in 0 until oldWeeks.length()) {
+                            val w = oldWeeks.optInt(j, -1)
+                            if (w in 1 until cutoffWeek) keptWeeks.put(w)
+                        }
+                        if (keptWeeks.length() > 0) {
+                            val copyObj = JSONObject(oldCourse.toString())
+                            copyObj.put("weeks", keptWeeks)
+                            mergedCourses.put(copyObj)
+                        }
+                    }
+                    normalizedRoot.put("courses", mergedCourses)
+                }
+            }
             // Keep full semester metadata from get-semester for diagnostics and cross-semester traceability
             normalizedRoot.put("semesterMeta", selected)
 

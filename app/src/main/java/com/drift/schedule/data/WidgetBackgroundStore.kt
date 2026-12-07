@@ -17,16 +17,47 @@ import java.io.FileOutputStream
 object WidgetBackgroundStore {
 
     private const val FILE_NAME = "widget_custom_bg.jpg"
+    private const val MAIN_FILE_NAME = "main_schedule_bg.jpg"
     private const val MAX_EDGE_PX = 1280
 
     fun backgroundFile(context: Context): File = File(context.applicationContext.filesDir, FILE_NAME)
+    fun mainBackgroundFile(context: Context): File = File(context.applicationContext.filesDir, MAIN_FILE_NAME)
 
     fun hasCustomBackground(context: Context): Boolean = backgroundFile(context).exists()
+    fun hasMainBackground(context: Context): Boolean = mainBackgroundFile(context).exists()
 
     fun loadCustomBackground(context: Context): Bitmap? {
         val file = backgroundFile(context)
         if (!file.exists()) return null
         return runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+    }
+
+    fun loadMainBackground(context: Context): Bitmap? {
+        val file = mainBackgroundFile(context)
+        if (!file.exists()) return null
+        return runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+    }
+
+    fun saveMainBitmap(context: Context, bitmap: Bitmap): Result<Unit> = runCatching {
+        val appContext = context.applicationContext
+        try {
+            val targetFile = mainBackgroundFile(appContext)
+            val tmpFile = File(appContext.filesDir, "$MAIN_FILE_NAME.tmp")
+            FileOutputStream(tmpFile).use { out ->
+                val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                if (!ok) throw IllegalStateException("JPEG 压缩写入失败")
+            }
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    fun clearMainBackground(context: Context) {
+        mainBackgroundFile(context).delete()
     }
 
     fun saveBitmap(context: Context, bitmap: Bitmap): Result<Unit> = runCatching {

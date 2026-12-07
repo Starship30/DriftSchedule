@@ -76,7 +76,18 @@ object CoursePalette {
         Color(0xFFC7C7CC)
     )
 
-    fun accentColor(title: String, theme: CourseColorTheme, isDark: Boolean): Color {
+    fun selectableSwatches(isDark: Boolean): List<Color> = if (isDark) appleDark else appleLight
+
+    fun accentColor(
+        title: String,
+        theme: CourseColorTheme,
+        isDark: Boolean,
+        colorIndexOverride: Int? = null
+    ): Color {
+        if (colorIndexOverride != null) {
+            val swatches = selectableSwatches(isDark)
+            return swatches[abs(colorIndexOverride) % swatches.size]
+        }
         if (theme == CourseColorTheme.CLASSIC) {
             return if (isDark) Color(0xFF0A84FF) else Color(0xFF007AFF)
         }
@@ -90,13 +101,19 @@ object CoursePalette {
         return list[idx]
     }
 
-    fun cardTintColor(title: String, theme: CourseColorTheme, isDark: Boolean): Color {
-        val accent = accentColor(title, theme, isDark)
-        val alpha = when (theme) {
-            CourseColorTheme.CLASSIC -> if (isDark) 0.16f else 0.10f
-            CourseColorTheme.APPLE -> if (isDark) 0.22f else 0.13f
-            CourseColorTheme.MORANDI -> if (isDark) 0.24f else 0.16f
-            CourseColorTheme.MONOCHROME -> if (isDark) 0.14f else 0.08f
+    fun cardTintColor(
+        title: String,
+        theme: CourseColorTheme,
+        isDark: Boolean,
+        colorIndexOverride: Int? = null
+    ): Color {
+        val accent = accentColor(title, theme, isDark, colorIndexOverride)
+        val alpha = when {
+            colorIndexOverride != null -> if (isDark) 0.22f else 0.13f
+            theme == CourseColorTheme.CLASSIC -> if (isDark) 0.16f else 0.10f
+            theme == CourseColorTheme.APPLE -> if (isDark) 0.22f else 0.13f
+            theme == CourseColorTheme.MORANDI -> if (isDark) 0.24f else 0.16f
+            else -> if (isDark) 0.14f else 0.08f
         }
         return accent.copy(alpha = alpha)
     }

@@ -57,10 +57,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -104,10 +107,11 @@ private enum class SettingsRoute(val title: String) {
     ACCOUNT("校园账号"),
     UTILITY("宿舍水电与网费"),
     SCHEDULE_DATA("课表与数据"),
-    PARTNER("双人 / 情侣课表"),
+    PARTNER("双人课表"),
     NOTIFICATIONS("通知与提醒"),
     APPEARANCE("外观与小组件"),
-    ABOUT("关于与反馈")
+    ABOUT("关于与反馈"),
+    DISCLAIMER("免责声明")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -115,7 +119,8 @@ private enum class SettingsRoute(val title: String) {
 fun SettingsScreen(
     state: ScheduleUiState,
     viewModel: ScheduleViewModel,
-    bottomContentPadding: Dp
+    bottomContentPadding: Dp,
+    onSubPageChanged: (Boolean) -> Unit = {}
 ) {
     val palette = LocalGlassPalette.current
     val context = LocalContext.current
@@ -124,8 +129,12 @@ fun SettingsScreen(
     var currentRoute by remember { mutableStateOf(SettingsRoute.ROOT) }
     var showImportSheet by remember { mutableStateOf(false) }
 
+    LaunchedEffect(currentRoute) {
+        onSubPageChanged(currentRoute != SettingsRoute.ROOT)
+    }
+
     BackHandler(enabled = currentRoute != SettingsRoute.ROOT) {
-        currentRoute = SettingsRoute.ROOT
+        currentRoute = if (currentRoute == SettingsRoute.DISCLAIMER) SettingsRoute.ABOUT else SettingsRoute.ROOT
     }
 
     val jsonFilePicker = rememberLauncherForActivityResult(
@@ -147,12 +156,21 @@ fun SettingsScreen(
     }
 
     var pendingWidgetBgCropUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingMainBgCropUri by remember { mutableStateOf<Uri?>(null) }
 
     val widgetBgPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
             pendingWidgetBgCropUri = uri
+        }
+    }
+
+    val mainBgPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            pendingMainBgCropUri = uri
         }
     }
 
@@ -193,7 +211,12 @@ fun SettingsScreen(
             SettingsRoute.ROOT -> SettingsRootPage(
                 state = state,
                 bottomContentPadding = bottomContentPadding,
-                onNavigate = { currentRoute = it }
+                onNavigate = { currentRoute = it },
+                onPickAvatar = {
+                    avatarPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }
             )
             SettingsRoute.ACCOUNT -> SettingsSubPageScaffold(
                 title = route.title,
@@ -262,6 +285,11 @@ fun SettingsScreen(
                 AppearanceSettingsContent(
                     state = state,
                     viewModel = viewModel,
+                    onPickMainBg = {
+                        mainBgPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
                     onPickWidgetBg = {
                         widgetBgPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -274,7 +302,14 @@ fun SettingsScreen(
                 bottomContentPadding = bottomContentPadding,
                 onBack = { currentRoute = SettingsRoute.ROOT }
             ) {
-                AboutSettingsContent()
+                AboutSettingsContent(onOpenDisclaimer = { currentRoute = SettingsRoute.DISCLAIMER })
+            }
+            SettingsRoute.DISCLAIMER -> SettingsSubPageScaffold(
+                title = route.title,
+                bottomContentPadding = bottomContentPadding,
+                onBack = { currentRoute = SettingsRoute.ABOUT }
+            ) {
+                DisclaimerSettingsContent()
             }
         }
     }
@@ -292,6 +327,22 @@ fun SettingsScreen(
             onConfirm = { croppedBitmap ->
                 pendingAvatarCropUri = null
                 viewModel.saveAccountAvatarBitmap(croppedBitmap)
+            }
+        )
+    }
+
+    if (pendingMainBgCropUri != null) {
+        AvatarCropDialog(
+            uri = pendingMainBgCropUri!!,
+            isCircular = false,
+            aspectRatio = 9f / 16f,
+            outputWidth = 720,
+            outputHeight = 1280,
+            title = "框选主课表壁纸区域",
+            onDismiss = { pendingMainBgCropUri = null },
+            onConfirm = { croppedBitmap ->
+                pendingMainBgCropUri = null
+                viewModel.saveMainBackgroundBitmap(croppedBitmap)
             }
         )
     }
@@ -422,35 +473,32 @@ fun SettingsScreen(
 private fun SettingsRootPage(
     state: ScheduleUiState,
     bottomContentPadding: Dp,
-    onNavigate: (SettingsRoute) -> Unit
+    onNavigate: (SettingsRoute) -> Unit,
+    onPickAvatar: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
     val schedule = state.cached.schedule
-    val currentWeek = schedule.weekNumberAt(java.time.LocalDate.now())
 
     val accountTitle = when {
         state.credentials.username.isNotBlank() -> state.credentials.username
-        state.credentials.mobile.isNotBlank() -> state.credentials.mobile.take(3) + "****" + state.credentials.mobile.takeLast(4)
+        state.credentials.mobile.isNotBlank() -> state.credentials.mobile
         else -> "登录校园账号"
     }
     val accountSubtitle = if (state.credentials.isConfigured) {
-        "校园账号 · 教务课表、水电与校园网"
+        "韩山师范学院 · 教务凭证有效"
     } else {
         "登录后自动同步课表、宿舍水电与网费"
     }
-    val lowAlertCount = state.utility.lowBalanceCount(state.utilityLowThreshold.toDouble())
     val partnerValue = when {
         state.partnerShareStopped -> "对方已停"
-        state.partnerSyncId.isNotBlank() -> "已订阅"
+        state.partnerSyncId.isNotBlank() -> "已绑定"
         state.autoShareMyScheduleEnabled -> "共享中"
         state.hasPartnerSchedule -> "已导入"
-        else -> "未开启"
+        else -> "未绑定"
     }
-    val notifyValue = when {
-        state.autoMuteEnabled && state.ongoingStatusNotificationEnabled -> "已全开"
-        state.autoMuteEnabled || state.ongoingStatusNotificationEnabled -> "已开启"
-        else -> "关闭"
-    }
+    val dormValue = state.customDormLabel.ifBlank { state.utility.roomLabel }.ifBlank { "未绑定" }
+    val notifyValue = if (state.classReminderEnabled) "课前 ${state.classReminderLeadMinutes} 分" else "关闭"
+    val appearanceValue = if (state.liquidGlassEnabled) "液态玻璃" else "纯色卡片"
 
     Column(
         modifier = Modifier
@@ -461,22 +509,27 @@ private fun SettingsRootPage(
             .padding(
                 start = 16.dp,
                 end = 16.dp,
-                top = 22.dp,
+                top = 0.dp,
                 bottom = bottomContentPadding + 20.dp
             ),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Large iOS Settings Title (mirrors native iPhone Settings)
-        Text(
-            text = "设置",
-            color = palette.textPrimary,
-            fontSize = 30.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.6).sp,
-            modifier = Modifier.padding(start = 4.dp)
-        )
+        // Unified Centered Top Bar Title
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "设置",
+                color = palette.textPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
 
-        // Group 1: Apple Account-style Profile Card
+        // Group 1: Profile Card (with camera edit badge) + 双人课表
         IosGroupedCard {
             Row(
                 modifier = Modifier
@@ -485,18 +538,40 @@ private fun SettingsRootPage(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AccountAvatar(
-                    size = 54.dp,
-                    iconSize = 30.dp,
-                    isConfigured = state.credentials.isConfigured,
-                    avatarVersion = state.accountAvatarVersion
-                )
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clickable { onPickAvatar() }
+                ) {
+                    AccountAvatar(
+                        size = 54.dp,
+                        iconSize = 30.dp,
+                        isConfigured = state.credentials.isConfigured,
+                        avatarVersion = state.accountAvatarVersion
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent)
+                            .border(1.5.dp, palette.solidCard, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = IosIcons.Camera,
+                            contentDescription = "更换头像",
+                            tint = Color.White,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = accountTitle,
                         fontSize = 19.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         color = palette.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -515,67 +590,116 @@ private fun SettingsRootPage(
                     imageVector = IosIcons.ChevronRight,
                     contentDescription = null,
                     tint = palette.textTertiary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
-        }
-
-        // Group 2: Core Campus Features
-        IosGroupedCard {
-            IosSettingsBadgeRow(
-                icon = IosIcons.Bolt,
-                badgeColor = Color(0xFF32ADE6),
-                title = "宿舍水电与网费",
-                badgeCount = if (state.utilityLowAlertEnabled) lowAlertCount else 0,
-                onClick = { onNavigate(SettingsRoute.UTILITY) }
-            )
-            IosInsetDivider()
-            IosSettingsBadgeRow(
-                icon = IosIcons.Calendar,
-                badgeColor = Color(0xFF34C759),
-                title = "课表与数据",
-                value = if (currentWeek > 0) "第 $currentWeek 周" else "离线模式",
-                onClick = { onNavigate(SettingsRoute.SCHEDULE_DATA) }
-            )
             IosInsetDivider()
             IosSettingsBadgeRow(
                 icon = IosIcons.People,
-                badgeColor = Color(0xFFFF9500),
-                title = "双人 / 情侣课表",
+                badgeColor = Color(0xFFFF2D55),
+                title = "双人课表",
                 value = partnerValue,
                 onClick = { onNavigate(SettingsRoute.PARTNER) }
             )
         }
 
-        // Group 3: Preferences
+        // Group 2: 宿舍水电与网费 + 课表与数据
         IosGroupedCard {
             IosSettingsBadgeRow(
+                icon = IosIcons.Bolt,
+                badgeColor = Color(0xFFFF9500),
+                title = "宿舍水电与网费",
+                value = dormValue,
+                onClick = { onNavigate(SettingsRoute.UTILITY) }
+            )
+            IosInsetDivider()
+            IosSettingsBadgeRow(
+                icon = IosIcons.ArrowUpDown,
+                badgeColor = Color(0xFF32ADE6),
+                title = "课表与数据",
+                value = "${schedule.courses.size} 组课程",
+                onClick = { onNavigate(SettingsRoute.SCHEDULE_DATA) }
+            )
+        }
+
+        // Group 3: 外观与小组件 + 通知与提醒
+        IosGroupedCard {
+            IosSettingsBadgeRow(
+                icon = IosIcons.Sparkles,
+                badgeColor = Color(0xFFAF52DE),
+                title = "外观与小组件",
+                value = appearanceValue,
+                onClick = { onNavigate(SettingsRoute.APPEARANCE) }
+            )
+            IosInsetDivider()
+            IosSettingsBadgeRow(
                 icon = IosIcons.Bell,
-                badgeColor = Color(0xFFFF453A),
+                badgeColor = Color(0xFFFF3B30),
                 title = "通知与提醒",
                 value = notifyValue,
                 onClick = { onNavigate(SettingsRoute.NOTIFICATIONS) }
             )
-            IosInsetDivider()
-            IosSettingsBadgeRow(
-                icon = IosIcons.CircleHalfFilled,
-                badgeColor = Color(0xFF007AFF),
-                title = "外观与小组件",
-                value = state.courseColorTheme.label,
-                onClick = { onNavigate(SettingsRoute.APPEARANCE) }
-            )
         }
 
-        // Group 4: About & Feedback
+        // Group 4: 关于与反馈
         IosGroupedCard {
             IosSettingsBadgeRow(
-                icon = IosIcons.InfoCircle,
+                icon = IosIcons.Gear,
                 badgeColor = Color(0xFF8E8E93),
-                title = "关于 Drift 与反馈",
+                title = "关于与反馈",
                 value = "v${BuildConfig.VERSION_NAME}",
                 onClick = { onNavigate(SettingsRoute.ABOUT) }
             )
         }
+    }
+}
+
+@Composable
+private fun SettingsSubPageIntroCard(
+    icon: ImageVector,
+    badgeColor: Color,
+    title: String,
+    description: String
+) {
+    val palette = LocalGlassPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.solidCard)
+            .padding(horizontal = 24.dp, vertical = 22.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(60.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(badgeColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(30.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = title,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            color = palette.textPrimary,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = description,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            color = palette.textSecondary,
+            textAlign = TextAlign.Center
+        )
     }
 }
 
@@ -1012,7 +1136,14 @@ private fun UtilitySettingsContent(
     val palette = LocalGlassPalette.current
     val utility = state.utility
 
-    IosSettingsSection(title = "宿舍实时水电（智慧能源平台）") {
+    SettingsSubPageIntroCard(
+        icon = IosIcons.Bolt,
+        badgeColor = Color(0xFFFF9500),
+        title = "宿舍水电与网费",
+        description = "绑定所在楼栋与宿舍水电表具，自动查询智慧能源余额与校园网套餐，并在低余额时推送预警。"
+    )
+
+    IosSettingsSection(title = "宿舍绑定与实时水电") {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1182,39 +1313,43 @@ private fun UtilitySettingsContent(
             Spacer(modifier = Modifier.height(12.dp))
             HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
             Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = "预警阈值（电费度 / 水费吨）",
-                fontSize = 13.sp,
-                color = palette.textSecondary
-            )
-            Spacer(modifier = Modifier.height(8.dp))
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (palette.isDark) Color(0x1CFFFFFF) else Color(0x0F000000))
-                    .padding(3.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                listOf(5f to "5 度/吨", 10f to "10 度/吨", 20f to "20 度/吨").forEach { (th, label) ->
-                    val active = state.utilityLowThreshold.toInt() == th.toInt()
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (active) palette.solidCard else Color.Transparent)
-                            .clickable { viewModel.setUtilityLowThreshold(th) }
-                            .padding(vertical = 7.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = 12.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (active) palette.textPrimary else palette.textSecondary
-                        )
-                    }
-                }
+                Text(text = "电费预警阈值", fontSize = 14.sp, color = palette.textPrimary)
+                Text(
+                    text = "${state.utilityLowThreshold.toInt()} 度",
+                    fontSize = 14.sp,
+                    color = palette.textSecondary
+                )
             }
+            Slider(
+                value = state.utilityLowThreshold.coerceIn(1f, 50f),
+                onValueChange = { viewModel.setUtilityLowThreshold(it) },
+                valueRange = 1f..50f
+            )
+
+            HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(text = "水费预警阈值", fontSize = 14.sp, color = palette.textPrimary)
+                Text(
+                    text = String.format("%.1f 吨", state.utilityWaterLowThreshold),
+                    fontSize = 14.sp,
+                    color = palette.textSecondary
+                )
+            }
+            Slider(
+                value = state.utilityWaterLowThreshold.coerceIn(0.5f, 15f),
+                onValueChange = { viewModel.setUtilityWaterLowThreshold((it * 2f).toInt() / 2f) },
+                valueRange = 0.5f..15f
+            )
         }
     }
 }
@@ -1226,18 +1361,116 @@ private fun ScheduleDataSettingsContent(
     onOpenImportSheet: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val schedule = state.cached.schedule
     var manualStartInput by remember(schedule.semesterStart) {
         mutableStateOf(schedule.semesterStart.toString())
     }
 
-    IosSettingsSection(title = "导入与订阅") {
+    SettingsSubPageIntroCard(
+        icon = IosIcons.ArrowUpDown,
+        badgeColor = Color(0xFF32ADE6),
+        title = "课表与数据",
+        description = "支持合并 JSON 双端互通导入导出、全量同步整学期，以及集中管理本地调课与隐藏补丁。"
+    )
+
+    IosSettingsSection(title = "导入、导出与同步") {
         IosNavigationRow(
             icon = IosIcons.ArrowDownCircle,
             title = "导入与订阅课表",
-            subtitle = if (state.remoteJsonUrl.isNotBlank()) "已配置远程订阅 · 支持剪贴板与本地文件" else "剪贴板导入 / 选择 .json 文件 / 远程订阅链接",
+            subtitle = if (state.remoteJsonUrl.isNotBlank()) "已配置远程订阅 · 支持剪贴板与本地文件" else "剪贴板导入 / 选择 .json 文件 / 远程订阅链接（自动解析 overrides）",
             onClick = onOpenImportSheet
         )
+        HorizontalDivider(thickness = 0.5.dp, color = palette.separator, modifier = Modifier.padding(vertical = 6.dp))
+        IosNavigationRow(
+            icon = IosIcons.DocOnDoc,
+            title = "复制合并课表 JSON",
+            subtitle = "导出教务底表 + 本地 overrides 覆写层，可与 iOS 端完整互通",
+            onClick = {
+                val exported = viewModel.exportMergedScheduleJson()
+                clipboard.setText(AnnotatedString(exported))
+                Toast.makeText(context, "已复制合并课表 JSON（含 ${state.overrides.size} 条本地调整）", Toast.LENGTH_SHORT).show()
+            }
+        )
+        HorizontalDivider(thickness = 0.5.dp, color = palette.separator, modifier = Modifier.padding(vertical = 6.dp))
+        IosNavigationRow(
+            icon = IosIcons.ArrowClockwise,
+            title = "全量同步整学期课表",
+            subtitle = "常规刷新仅从本周拉取以提速；点击此处强制重拉第 1 周至学期末",
+            onClick = { viewModel.syncFullSemesterNow() }
+        )
+    }
+
+    IosSettingsSection(title = "手动调整管理（overrides · ${state.overrides.size} 条）") {
+        if (state.overrides.isEmpty()) {
+            Text(
+                text = "暂无本地调课、改名、停课或自建日程。长按日视图课程卡或在周网格长按拖拽即可添加。",
+                fontSize = 12.sp,
+                color = palette.textSecondary
+            )
+        } else {
+            state.overrides.forEachIndexed { idx, ov ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = ov.summaryTitle,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(palette.accentSoft)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = ov.summaryBadge,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.accent
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = ov.summarySubtitle,
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(
+                        onClick = { viewModel.removeOverride(ov.id) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("还原", color = palette.danger, fontSize = 13.sp)
+                    }
+                }
+                if (idx < state.overrides.lastIndex) {
+                    HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { viewModel.clearAllOverrides() },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("一键清空全部手动调整", color = palette.danger)
+            }
+        }
     }
 
     IosSettingsSection(title = "学期校准与缓存状态") {
@@ -1302,6 +1535,13 @@ private fun PartnerSettingsContent(
     var smartInput by remember { mutableStateOf("") }
     var serverUrlInput by remember(state.shareApiBaseUrl) { mutableStateOf(state.shareApiBaseUrl) }
     var showAdvancedServer by remember { mutableStateOf(false) }
+
+    SettingsSubPageIntroCard(
+        icon = IosIcons.People,
+        badgeColor = Color(0xFFFF2D55),
+        title = "双人课表",
+        description = "通过 6 位邀请短码、8 位持久同步码或纯离线 DRIFT1: 口令与对方互通课表，分享时自动剥离个人笔记。"
+    )
 
     IosSettingsSection(title = "共享我的课表（长期同步 & 一次性短码）") {
         Row(
@@ -1544,6 +1784,13 @@ private fun NotificationsSettingsContent(
 ) {
     val palette = LocalGlassPalette.current
     val context = LocalContext.current
+
+    SettingsSubPageIntroCard(
+        icon = IosIcons.Bell,
+        badgeColor = Color(0xFFFF3B30),
+        title = "通知与提醒",
+        description = "通过系统本地通知与顶部悬浮窗准时推送课前提醒、考试倒计时、新出成绩与水电低余额预警。"
+    )
 
     IosSettingsSection(title = "课程提醒与自动化") {
         Row(
@@ -1823,17 +2070,42 @@ private fun NotificationsSettingsContent(
             )
         }
     }
+
+    IosGroupedCard {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { viewModel.rescheduleAllNotifications() }
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Text(
+                text = "立即重新排程未来 7 天本地通知",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.accent
+            )
+        }
+    }
 }
 
 @Composable
 private fun AppearanceSettingsContent(
     state: ScheduleUiState,
     viewModel: ScheduleViewModel,
+    onPickMainBg: () -> Unit,
     onPickWidgetBg: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
+    var previewWidgetSize by remember { mutableIntStateOf(0) } // 0 = 2x2, 1 = 4x2, 2 = 4x4
 
-    IosSettingsSection(title = "深色模式（外观主题）") {
+    SettingsSubPageIntroCard(
+        icon = IosIcons.Sparkles,
+        badgeColor = Color(0xFFAF52DE),
+        title = "外观与小组件",
+        description = "切换浅色与深色模式，分别定制主课表壁纸与小组件壁纸，并实时预览不同尺寸的小组件。"
+    )
+
+    IosSettingsSection(title = "主题与材质") {
         val modes = listOf("system" to "跟随系统", "light" to "浅色", "dark" to "纯黑夜间")
         Row(
             modifier = Modifier
@@ -1931,11 +2203,125 @@ private fun AppearanceSettingsContent(
         }
     }
 
-    IosSettingsSection(title = "桌面小组件") {
+    IosSettingsSection(title = "主页面课程表壁纸") {
         IosNavigationRow(
             icon = IosIcons.Photo,
-            title = "小组件自定义背景图",
-            subtitle = if (state.hasCustomWidgetBg) "已启用离屏模糊玻璃背景（点击更换）" else "从相册选图并自动叠加顶栏同款液态玻璃材质",
+            title = "从相册选择主课表壁纸",
+            subtitle = if (state.hasMainBg) "已启用自定义主课表壁纸（点击更换）" else "支持三分线裁剪与旋转，仅作用于课表主页",
+            onClick = onPickMainBg
+        )
+        if (state.hasMainBg) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "主课表遮罩透明度（${(state.mainBgDimAlpha * 100).toInt()}%）",
+                    fontSize = 12.sp,
+                    color = palette.textSecondary
+                )
+                TextButton(
+                    onClick = { viewModel.clearMainBackground() },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                ) {
+                    Text("恢复默认", color = palette.danger, fontSize = 12.sp)
+                }
+            }
+            Slider(
+                value = state.mainBgDimAlpha,
+                onValueChange = { viewModel.setMainBgDimAlpha(it) },
+                valueRange = 0f..0.75f
+            )
+            Text(
+                text = "主课表背景模糊度（${state.mainBgBlurRadius.toInt()} dp）",
+                fontSize = 12.sp,
+                color = palette.textSecondary
+            )
+            Slider(
+                value = state.mainBgBlurRadius,
+                onValueChange = { viewModel.setMainBgBlurRadius(it) },
+                valueRange = 0f..25f
+            )
+        }
+    }
+
+    IosSettingsSection(title = "桌面小组件壁纸与预览") {
+        // Real-time 2x2 / 4x2 / 4x4 preview size switcher
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (palette.isDark) Color(0x1EFFFFFF) else Color(0x0F000000))
+                .padding(3.dp)
+        ) {
+            listOf("2×2 极简", "4×2 标准", "4×4 全览").forEachIndexed { idx, label ->
+                val active = previewWidgetSize == idx
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (active) palette.solidCard else Color.Transparent)
+                        .clickable { previewWidgetSize = idx }
+                        .padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (active) palette.textPrimary else palette.textSecondary
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        val previewHeight = when (previewWidgetSize) {
+            0 -> 96.dp
+            1 -> 96.dp
+            else -> 148.dp
+        }
+        val previewCourses = state.cached.schedule.eventsOn(java.time.LocalDate.now()).take(if (previewWidgetSize == 2) 3 else 1)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(previewHeight)
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (palette.isDark) Color(0xFF2C2C2E) else Color(0xFFE9ECF2))
+                .padding(12.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = when (previewWidgetSize) {
+                        0 -> "2×2 小组件预览"
+                        1 -> "4×2 课表小组件预览"
+                        else -> "4×4 全天课表预览"
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.accent
+                )
+                if (previewCourses.isEmpty()) {
+                    Text(text = "今日无课 · 留一点时间给自己", fontSize = 13.sp, color = palette.textSecondary)
+                } else {
+                    previewCourses.forEach { ev ->
+                        Text(
+                            text = "${ev.timeRangeLabel()}  ${ev.title}  ${ev.room}",
+                            fontSize = 12.sp,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        IosNavigationRow(
+            icon = IosIcons.Photo,
+            title = "从相册选择小组件壁纸",
+            subtitle = if (state.hasCustomWidgetBg) "已启用离屏模糊玻璃背景（点击更换）" else "支持三分线裁剪与旋转，自动叠加液态玻璃材质",
             onClick = onPickWidgetBg
         )
 
@@ -1989,12 +2375,21 @@ private fun AppearanceSettingsContent(
 }
 
 @Composable
-private fun AboutSettingsContent() {
+private fun AboutSettingsContent(
+    onOpenDisclaimer: () -> Unit
+) {
     val palette = LocalGlassPalette.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val diagSummary = remember { buildDeviceDiagnostics() }
     var feedbackDesc by remember { mutableStateOf("") }
+
+    SettingsSubPageIntroCard(
+        icon = IosIcons.Gear,
+        badgeColor = Color(0xFF8E8E93),
+        title = "Drift",
+        description = "原生校园课表、学业成绩与宿舍水电助手。"
+    )
 
     IosSettingsSection(title = "应用信息") {
         Row(
@@ -2002,24 +2397,26 @@ private fun AboutSettingsContent() {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(text = "Drift", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-            Text(text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", fontSize = 13.sp, color = palette.textSecondary)
+            Text(text = "版本", fontSize = 15.sp, color = palette.textPrimary)
+            Text(text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", fontSize = 14.sp, color = palette.textSecondary)
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text = "最低系统", fontSize = 15.sp, color = palette.textPrimary)
+            Text(text = "Android 8.0 (API 26)", fontSize = 14.sp, color = palette.textSecondary)
         }
     }
 
-    IosSettingsSection(title = "免责声明与隐私说明") {
-        Text(
-            text = "1. 非官方第三方工具\n" +
-                "Drift 为在校学生独立开发的非盈利个人辅助工具，与韩山师范学院官方及教务处、后勤集团、现代教育技术中心无任何隶属、授权或合作关系。\n\n" +
-                "2. 数据准确性与提醒免责\n" +
-                "课表、考试安排、成绩、宿舍水电余额及校园网状态均实时拉取自学校公开服务接口，受校园网/WebVPN 波动、系统维护、临时调课或接口变更影响，数据及提醒可能存在延迟或偏差。所有信息仅供参考，请务必以学校官方教务系统、学院通知及现场公告为准；开发者不对因数据误差、提醒未送达或延迟导致的迟到、漏课、漏考、断水断电等任何直接或间接后果承担责任。\n\n" +
-                "3. 隐私与本地安全\n" +
-                "本应用不设第三方账号数据库，不上传、不收集、不共享任何个人身份、课表、成绩或消费信息。登录凭证（Token）仅使用 Android Keystore 本地加密存储，绝不保存明文密码；除主动使用双人课表共享功能外，所有网络请求仅直接与学校官方服务器通信。\n\n" +
-                "4. 合理使用与合规配合\n" +
-                "本工具仅供个人日常学习与生活查询使用，请勿高频恶意请求或进行任何影响学校服务器正常运行的违规操作。如学校官方或相关管理部门提出异议，开发者将第一时间配合整改或停止维护。",
-            fontSize = 12.sp,
-            lineHeight = 18.sp,
-            color = palette.textSecondary
+    IosSettingsSection(title = "法律与声明") {
+        IosNavigationRow(
+            icon = IosIcons.DocText,
+            title = "免责声明",
+            subtitle = "非官方第三方工具定位、数据准确性与本地隐私说明",
+            onClick = onOpenDisclaimer
         )
     }
 
@@ -2102,6 +2499,32 @@ private fun AboutSettingsContent() {
     }
 }
 
+@Composable
+private fun DisclaimerSettingsContent() {
+    val palette = LocalGlassPalette.current
+    SettingsSubPageIntroCard(
+        icon = IosIcons.DocText,
+        badgeColor = palette.accent,
+        title = "免责声明与隐私说明",
+        description = "请仔细阅读以下条款，保障你的使用知情权与数据安全。"
+    )
+    IosSettingsSection(title = "完整声明条款") {
+        Text(
+            text = "1. 非官方第三方工具\n" +
+                "Drift 为在校学生独立开发的非盈利个人辅助工具，与韩山师范学院官方及教务处、后勤集团、现代教育技术中心无任何隶属、授权或合作关系。\n\n" +
+                "2. 数据准确性与提醒免责\n" +
+                "课表、考试安排、成绩、宿舍水电余额及校园网状态均实时拉取自学校公开服务接口，受校园网/WebVPN 波动、系统维护、临时调课或接口变更影响，数据及提醒可能存在延迟或偏差。所有信息仅供参考，请务必以学校官方教务系统、学院通知及现场公告为准；开发者不对因数据误差、提醒未送达或延迟导致的迟到、漏课、漏考、断水断电等任何直接或间接后果承担责任。\n\n" +
+                "3. 隐私与本地安全\n" +
+                "本应用不设第三方账号数据库，不上传、不收集、不共享任何个人身份、课表、成绩或消费信息。登录凭证（Token）仅使用 Android Keystore 本地加密存储，绝不保存明文密码；除主动使用双人课表共享功能外，所有网络请求仅直接与学校官方服务器通信。\n\n" +
+                "4. 合理使用与合规配合\n" +
+                "本工具仅供个人日常学习与生活查询使用，请勿高频恶意请求或进行任何影响学校服务器正常运行的违规操作。如学校官方或相关管理部门提出异议，开发者将第一时间配合整改或停止维护。",
+            fontSize = 13.sp,
+            lineHeight = 20.sp,
+            color = palette.textSecondary
+        )
+    }
+}
+
 private fun buildDeviceDiagnostics(): String {
     val device = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
     return "App 版本：Drift v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n" +
@@ -2144,13 +2567,12 @@ private fun openEmailFeedback(context: Context, description: String, diagnostics
 @Composable
 private fun IosGroupedCard(content: @Composable ColumnScope.() -> Unit) {
     val palette = LocalGlassPalette.current
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(palette.solidCard)
-            .border(BorderStroke(0.5.dp, palette.solidCardBorder), shape),
+            .background(palette.solidCard),
         content = content
     )
 }
@@ -2349,7 +2771,7 @@ private fun IosSettingsSection(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val palette = LocalGlassPalette.current
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(16.dp)
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = title,
@@ -2363,7 +2785,6 @@ private fun IosSettingsSection(
                 .fillMaxWidth()
                 .clip(shape)
                 .background(palette.solidCard)
-                .border(BorderStroke(0.5.dp, palette.solidCardBorder), shape)
                 .padding(16.dp),
             content = content
         )

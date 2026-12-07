@@ -3,6 +3,7 @@ package com.drift.schedule.ui
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.Canvas
@@ -19,8 +20,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.ui.draw.clip
+import com.drift.schedule.ui.theme.IosIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -216,6 +221,35 @@ fun AvatarCropDialog(
                         )
                     } else {
                         val r = 24.dp.toPx()
+                        // Rule-of-thirds grid lines inside rectangular crop frame
+                        val thirdW = frameRect.width / 3f
+                        val thirdH = frameRect.height / 3f
+                        val gridColor = Color.White.copy(alpha = 0.34f)
+                        val gridStroke = 0.6.dp.toPx()
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(frameRect.left + thirdW, frameRect.top),
+                            end = Offset(frameRect.left + thirdW, frameRect.bottom),
+                            strokeWidth = gridStroke
+                        )
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(frameRect.left + thirdW * 2f, frameRect.top),
+                            end = Offset(frameRect.left + thirdW * 2f, frameRect.bottom),
+                            strokeWidth = gridStroke
+                        )
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(frameRect.left, frameRect.top + thirdH),
+                            end = Offset(frameRect.right, frameRect.top + thirdH),
+                            strokeWidth = gridStroke
+                        )
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(frameRect.left, frameRect.top + thirdH * 2f),
+                            end = Offset(frameRect.right, frameRect.top + thirdH * 2f),
+                            strokeWidth = gridStroke
+                        )
                         drawRoundRect(
                             color = Color.White.copy(alpha = 0.78f),
                             topLeft = Offset(frameRect.left, frameRect.top),
@@ -269,6 +303,55 @@ fun AvatarCropDialog(
                         .clickable { onDismiss() }
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 )
+
+                // Left / Right 90° rotation buttons
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.16f))
+                            .clickable(enabled = bmp != null) {
+                                val current = sourceBitmap ?: return@clickable
+                                val m = Matrix().apply { postRotate(-90f) }
+                                sourceBitmap = Bitmap.createBitmap(current, 0, 0, current.width, current.height, m, true)
+                                zoom = 1f
+                                offset = Offset.Zero
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = IosIcons.RotateLeft,
+                            contentDescription = "向左旋转90度",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.16f))
+                            .clickable(enabled = bmp != null) {
+                                val current = sourceBitmap ?: return@clickable
+                                val m = Matrix().apply { postRotate(90f) }
+                                sourceBitmap = Bitmap.createBitmap(current, 0, 0, current.width, current.height, m, true)
+                                zoom = 1f
+                                offset = Offset.Zero
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = IosIcons.RotateRight,
+                            contentDescription = "向右旋转90度",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
 
                 Text(
                     text = "选取",

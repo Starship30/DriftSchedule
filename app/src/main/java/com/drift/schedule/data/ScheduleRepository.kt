@@ -12,6 +12,9 @@ class ScheduleRepository(private val context: Context) {
     private val partnerCacheFile: File
         get() = File(context.filesDir, PARTNER_CACHE_FILE_NAME)
 
+    private val overrideRepo: ScheduleOverrideRepository
+        get() = ScheduleOverrideRepository(context)
+
     fun loadSchedule(source: String = SOURCE_SELF): CachedSchedule {
         if (source == SOURCE_PARTNER) {
             val pFile = partnerCacheFile
@@ -32,16 +35,36 @@ class ScheduleRepository(private val context: Context) {
         if (file.exists()) {
             runCatching {
                 val text = file.readText(Charsets.UTF_8)
-                val parsed = ScheduleParser.parseScheduleJson(text)
+                val baseParsed = ScheduleParser.parseScheduleJson(text)
+                val overrides = overrideRepo.load()
+                val merged = ScheduleOverrideEngine.apply(overrides, baseParsed)
                 return CachedSchedule(
                     rawJson = text,
-                    schedule = parsed,
+                    schedule = merged,
                     rawOverrides = ScheduleParser.rawMember(text, "overrides"),
                     isDemo = false
                 )
             }
         }
-        return loadDemoSchedule()
+        val demo = loadDemoSchedule()
+        val overrides = overrideRepo.load()
+        return if (overrides.isNotEmpty()) {
+            demo.copy(schedule = ScheduleOverrideEngine.apply(overrides, demo.schedule))
+        } else {
+            demo
+        }
+    }
+
+    fun exportMergedJson(): String {
+        val current = loadSchedule(SOURCE_SELF)
+        val overrides = overrideRepo.load()
+        return runCatching {
+            val root = JSONObject(current.rawJson)
+            if (overrides.isNotEmpty()) {
+                root.put("scheduleOverrides", ScheduleOverrideRepository.toJsonArray(overrides))
+            }
+            root.toString(2)
+        }.getOrElse { current.rawJson }
     }
 
     fun hasPartnerSchedule(): Boolean = partnerCacheFile.exists()
@@ -91,7 +114,18 @@ class ScheduleRepository(private val context: Context) {
             } else {
                 rawJson
             }
-            val parsed = ScheduleParser.parseScheduleJson(finalText)
+            val parsedBase = ScheduleParser.parseScheduleJson(finalText)
+            // If imported JSON includes cross-platform `scheduleOverrides` array, import them too
+            runCatching {
+                val rootObj = JSONObject(finalText)
+                val importedOverridesArr = rootObj.optJSONArray("scheduleOverrides")
+                    ?: (rootObj.opt("overrides") as? org.json.JSONArray)
+                if (importedOverridesArr != null) {
+                    val parsedOverrides = ScheduleOverrideRepository.parseJsonArray(importedOverridesArr)
+                    overrideRepo.save(parsedOverrides)
+                }
+            }
+            val merged = ScheduleOverrideEngine.apply(overrideRepo.load(), parsedBase)
             val target = cacheFile
             val tmp = File(context.filesDir, "$CACHE_FILE_NAME.tmp")
             tmp.writeText(finalText, Charsets.UTF_8)
@@ -105,7 +139,7 @@ class ScheduleRepository(private val context: Context) {
             }
             CachedSchedule(
                 rawJson = finalText,
-                schedule = parsed,
+                schedule = merged,
                 rawOverrides = ScheduleParser.rawMember(finalText, "overrides"),
                 isDemo = false
             )

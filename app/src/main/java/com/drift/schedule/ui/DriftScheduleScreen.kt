@@ -16,13 +16,21 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -78,6 +86,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -87,7 +96,13 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
@@ -121,12 +136,19 @@ import com.drift.schedule.MainActivity
 import com.drift.schedule.data.CourseEvent
 import com.drift.schedule.data.CourseNotesSnapshot
 import com.drift.schedule.data.NoteScope
+import com.drift.schedule.data.DEFAULT_COLLEGE_PERIODS
 import com.drift.schedule.data.ParsedSchedule
 import com.drift.schedule.data.ResolvedCourseNote
+import com.drift.schedule.data.ScheduleOverride
+import com.drift.schedule.data.ScheduleOverrideScope
+import com.drift.schedule.data.ScheduleOverrideType
+import com.drift.schedule.data.WidgetBackgroundStore
+import com.drift.schedule.data.formatMinutes
 import com.drift.schedule.data.weekdayChinese
 import com.drift.schedule.ui.theme.CourseColorTheme
 import com.drift.schedule.ui.theme.CoursePalette
 import com.drift.schedule.ui.theme.FloatingGlassBar
+import com.drift.schedule.ui.theme.IosCircleIconButton
 import com.drift.schedule.ui.theme.IosIcons
 import com.drift.schedule.ui.theme.IosPillTextField
 import com.drift.schedule.ui.theme.LiquidGlassSupport
@@ -160,9 +182,16 @@ fun DriftScheduleScreen(
     val palette = LocalGlassPalette.current
     val density = LocalDensity.current
     var currentTab by remember { mutableStateOf(DriftTab.SCHEDULE) }
+    var isSettingsInSubPage by remember { mutableStateOf(false) }
     var requestedAcademicSubTab by remember { mutableIntStateOf(0) }
     var academicSubTabNonce by remember { mutableStateOf(0L) }
     var activeToastMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(currentTab) {
+        if (currentTab != DriftTab.SETTINGS) {
+            isSettingsInSubPage = false
+        }
+    }
 
     LaunchedEffect(navRequest?.nonce) {
         val req = navRequest ?: return@LaunchedEffect
@@ -185,7 +214,8 @@ fun DriftScheduleScreen(
 
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottomBarInsetDp = with(density) {
-        if (tabBarHeightPx > 0) tabBarHeightPx.toDp() + 12.dp else navBarBottom + 78.dp
+        val measured = if (tabBarHeightPx > 0) tabBarHeightPx.toDp() + 20.dp else navBarBottom + 108.dp
+        maxOf(measured, navBarBottom + 108.dp)
     }
 
             // Silent foreground startup sync (>20 min cooldown, never blocks local cache)
@@ -275,7 +305,8 @@ fun DriftScheduleScreen(
                         DriftTab.SCHEDULE -> ScheduleMainPage(
                             state = state,
                             viewModel = viewModel,
-                            bottomContentPadding = bottomBarInsetDp
+                            bottomContentPadding = bottomBarInsetDp,
+                            onOpenAccountSettings = { currentTab = DriftTab.SETTINGS }
                         )
                         DriftTab.LIFE -> LifeScreen(
                             state = state,
@@ -292,16 +323,24 @@ fun DriftScheduleScreen(
                         DriftTab.SETTINGS -> SettingsScreen(
                             state = state,
                             viewModel = viewModel,
-                            bottomContentPadding = bottomBarInsetDp
+                            bottomContentPadding = bottomBarInsetDp,
+                            onSubPageChanged = { isSettingsInSubPage = it }
                         )
                     }
                 }
             }
 
-            // iOS 26 Floating Full-Capsule Liquid Glass Bottom Tab Bar (Tap + 1:1 Drag-to-Switch)
-            Box(
+            // iOS 26 Floating Full-Capsule Liquid Glass Bottom Tab Bar (auto-hides in Settings sub-pages)
+            AnimatedVisibility(
+                visible = !(currentTab == DriftTab.SETTINGS && isSettingsInSubPage),
+                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(tween(180)),
+                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(tween(150)),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+            ) {
+            Box(
+                modifier = Modifier
                     .fillMaxWidth()
                     .onGloballyPositioned { coords ->
                         tabBarHeightPx = coords.size.height
@@ -574,6 +613,7 @@ fun DriftScheduleScreen(
                     }
                 }
             }
+            }
 
             // iOS-style Top Floating Pill Toast (replaces Android Material black bottom Snackbar)
             AnimatedVisibility(
@@ -626,42 +666,65 @@ fun DriftScheduleScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun ScheduleMainPage(
     state: ScheduleUiState,
     viewModel: ScheduleViewModel,
-    bottomContentPadding: Dp
+    bottomContentPadding: Dp,
+    onOpenAccountSettings: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
-    val density = LocalDensity.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
 
     var editingNoteEvent by remember { mutableStateOf<CourseEvent?>(null) }
+    var longPressedEvent by remember { mutableStateOf<CourseEvent?>(null) }
+    var editingOverrideEvent by remember { mutableStateOf<CourseEvent?>(null) }
+    var editingFocusReschedule by remember { mutableStateOf(false) }
+    var addingCustomSlot by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) } // (weekday, startSec, week)
+    var pendingDragMove by remember { mutableStateOf<PendingDragReschedule?>(null) }
+    var isDraggingCourse by remember { mutableStateOf(false) }
+    var showWeekJumpDialog by remember { mutableStateOf(false) }
 
     val now = remember(state.selectedDate, state.cached) { LocalDateTime.now() }
     val today = now.toLocalDate()
     val schedule = state.cached.schedule
-    val selectedWeek = schedule.weekNumberAt(state.selectedDate)
-    val weekStart = state.selectedDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-    val weekDays = remember(weekStart) { (0L..6L).map { weekStart.plusDays(it) } }
-    val dayCourses = remember(schedule, state.selectedDate) { schedule.eventsOn(state.selectedDate) }
-    val nextDay = state.selectedDate.plusDays(1)
-    val nextDayCourses = remember(schedule, nextDay) { schedule.eventsOn(nextDay) }
-    val statsLine = remember(schedule, now) { buildProgressStatsSummary(schedule, now) }
+    val currentActualWeek = schedule.weekNumberAt(today)
+    val selectedWeek = schedule.weekNumberAt(state.selectedDate).coerceIn(1, 30)
+    val selectedDayIndex = state.selectedDate.dayOfWeek.value - 1 // 0..6
 
-    // Real-time backdrop capture layer for the floating top glass header
-    val contentLayer = rememberGraphicsLayer()
-    var listRootOffset by remember { mutableStateOf(Offset.Zero) }
-    var floatingHeaderHeightPx by remember { mutableIntStateOf(0) }
-    var showWeekJumpDialog by remember { mutableStateOf(false) }
-    val swipeDragOffsetX = remember { Animatable(0f) }
-    val swipeScope = rememberCoroutineScope()
-    val latestSelectedDate by rememberUpdatedState(state.selectedDate)
-    val latestIsWeekGrid by rememberUpdatedState(state.isWeekGridView)
+    // HorizontalPager for seamless 1:1 finger-tracking week swiping (weeks 1..30)
+    val weekPagerState = rememberPagerState(
+        initialPage = (selectedWeek - 1).coerceIn(0, 29),
+        pageCount = { 30 }
+    )
+    // Sync pager -> ViewModel when user swipes
+    LaunchedEffect(weekPagerState.currentPage) {
+        val pageWeek = weekPagerState.currentPage + 1
+        if (pageWeek != selectedWeek) {
+            val targetMonday = schedule.semesterStart.plusWeeks((pageWeek - 1).toLong())
+            viewModel.selectDate(targetMonday.plusDays(selectedDayIndex.toLong()))
+        }
+    }
+    // Sync ViewModel -> pager when user taps < / > / Today / Jump
+    LaunchedEffect(selectedWeek) {
+        val targetPage = (selectedWeek - 1).coerceIn(0, 29)
+        if (weekPagerState.currentPage != targetPage) {
+            weekPagerState.animateScrollToPage(targetPage)
+        }
+    }
 
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val headerTopInsetDp = with(density) {
-        if (floatingHeaderHeightPx > 0) floatingHeaderHeightPx.toDp() + 16.dp else statusBarTop + 210.dp
+    // Main schedule wallpaper bitmap (optional)
+    val mainBgBitmap = remember(state.hasMainBg, state.mainBgVersion) {
+        if (state.hasMainBg) WidgetBackgroundStore.loadMainBackground(context) else null
+    }
+
+    val headerSurface = if (mainBgBitmap != null) {
+        if (palette.isDark) Color(0xCC1C1C1E) else Color(0xE6FFFFFF)
+    } else {
+        palette.solidCard
     }
 
     Box(
@@ -669,420 +732,402 @@ private fun ScheduleMainPage(
             .fillMaxSize()
             .background(palette.background)
     ) {
-        // 1. Background Layer: Full-bleed scrolling course list + Tomorrow Preview
-        // Paints palette.background inside contentLayer so floating header glass stays crystal clear!
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    var dragAccumX = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            dragAccumX = 0f
-                            swipeScope.launch { swipeDragOffsetX.snapTo(0f) }
-                        },
-                        onDragCancel = {
-                            dragAccumX = 0f
-                            swipeScope.launch {
-                                swipeDragOffsetX.animateTo(
-                                    0f,
-                                    spring(dampingRatio = 0.82f, stiffness = 480f)
-                                )
-                            }
-                        },
-                        onHorizontalDrag = { _, dragAmount ->
-                            dragAccumX += dragAmount
-                            val clamped = (dragAccumX * 0.36f).coerceIn(-120f, 120f)
-                            swipeScope.launch { swipeDragOffsetX.snapTo(clamped) }
-                        },
-                        onDragEnd = {
-                            val threshold = 72f
-                            if (dragAccumX < -threshold) {
-                                if (latestIsWeekGrid) {
-                                    viewModel.shiftWeek(1)
-                                } else {
-                                    viewModel.selectDate(latestSelectedDate.plusDays(1))
-                                }
-                            } else if (dragAccumX > threshold) {
-                                if (latestIsWeekGrid) {
-                                    viewModel.shiftWeek(-1)
-                                } else {
-                                    viewModel.selectDate(latestSelectedDate.minusDays(1))
-                                }
-                            }
-                            dragAccumX = 0f
-                            swipeScope.launch {
-                                swipeDragOffsetX.animateTo(
-                                    0f,
-                                    spring(dampingRatio = 0.82f, stiffness = 480f)
-                                )
-                            }
-                        }
+        // Optional Main Schedule Wallpaper behind course content
+        if (mainBgBitmap != null) {
+            val blurMod = if (state.mainBgBlurRadius > 0.5f) {
+                Modifier.blur(state.mainBgBlurRadius.dp)
+            } else {
+                Modifier
+            }
+            Image(
+                bitmap = mainBgBitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(blurMod)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        if (palette.isDark) Color.Black.copy(alpha = state.mainBgDimAlpha)
+                        else Color.White.copy(alpha = state.mainBgDimAlpha)
                     )
-                }
-                .onGloballyPositioned { coords ->
-                    listRootOffset = coords.positionInRoot()
-                }
-                .drawWithContent {
-                    if (state.liquidGlassEnabled && LiquidGlassSupport.isAgslSupported) {
-                        contentLayer.record {
-                            drawRect(palette.background)
-                            this@drawWithContent.drawContent()
-                        }
-                        drawLayer(contentLayer)
-                    } else {
-                        this@drawWithContent.drawContent()
-                    }
-                },
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = headerTopInsetDp,
-                bottom = bottomContentPadding + 8.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(11.dp)
-        ) {
-            // Lightweight single-line progress stats caption (16dp below date bar, 10dp above first card)
-            item {
-                Text(
-                    text = statsLine,
-                    color = palette.textSecondary,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            // === Merged Sticky White Header (ZERO drop shadow, 0.5dp bottom hairline) ===
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(headerSurface)
+                    .statusBarsPadding()
+            ) {
+                // Row 1: Symmetrical centered title bar
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp)
-                )
-            }
+                        .height(52.dp)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    // Left: Grid / List switch
+                    IosCircleIconButton(
+                        icon = if (state.isWeekGridView) IosIcons.ListAgenda else IosIcons.Grid,
+                        contentDescription = if (state.isWeekGridView) "切回日列表" else "切到周网格",
+                        onClick = { viewModel.toggleWeekGridView() },
+                        modifier = Modifier.align(Alignment.CenterStart)
+                    )
 
-            if (state.isWeekGridView) {
-                item {
-                    val weekMonday = weekDays.first()
-                    AnimatedContent(
-                        targetState = weekMonday,
-                        transitionSpec = {
-                            val forward = targetState.isAfter(initialState)
-                            val enterOffset: (Int) -> Int = { if (forward) (it * 0.28f).toInt() else -(it * 0.28f).toInt() }
-                            val exitOffset: (Int) -> Int = { if (forward) -(it * 0.28f).toInt() else (it * 0.28f).toInt() }
-                            (slideInHorizontally(spring(dampingRatio = 0.88f, stiffness = 460f), enterOffset) + fadeIn(tween(180))) togetherWith
-                                (slideOutHorizontally(tween(160), exitOffset) + fadeOut(tween(140)))
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                translationX = swipeDragOffsetX.value
-                            },
-                        label = "weekGridCardSlide"
-                    ) { targetMonday ->
-                        val targetWeekDays = remember(targetMonday) {
-                            (0L..6L).map { targetMonday.plusDays(it) }
+                    // Center: Title
+                    Text(
+                        text = "课表",
+                        color = palette.textPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    // Right: Refresh + Account
+                    Row(
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (state.isSyncing) {
+                            Box(
+                                modifier = Modifier.size(48.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = palette.accent
+                                )
+                            }
+                        } else {
+                            IosCircleIconButton(
+                                icon = IosIcons.ArrowClockwise,
+                                contentDescription = "刷新课表",
+                                onClick = { viewModel.syncNow() }
+                            )
                         }
-                        WeekGridScheduleCard(
-                            schedule = schedule,
-                            weekDays = targetWeekDays,
-                            today = today,
-                            colorTheme = state.courseColorTheme,
-                            liquidGlassEnabled = state.liquidGlassEnabled,
-                            onCourseClick = { editingNoteEvent = it }
+                        IosCircleIconButton(
+                            icon = IosIcons.Person,
+                            contentDescription = "账户与设置",
+                            onClick = onOpenAccountSettings
                         )
                     }
                 }
-            } else {
-                item {
-                    AnimatedContent(
-                        targetState = state.selectedDate,
-                        transitionSpec = {
-                            val forward = targetState.isAfter(initialState)
-                            val enterOffset: (Int) -> Int = { if (forward) (it * 0.25f).toInt() else -(it * 0.25f).toInt() }
-                            val exitOffset: (Int) -> Int = { if (forward) -(it * 0.25f).toInt() else (it * 0.25f).toInt() }
-                            (slideInHorizontally(spring(dampingRatio = 0.88f, stiffness = 480f), enterOffset) + fadeIn(tween(170))) togetherWith
-                                (slideOutHorizontally(tween(150), exitOffset) + fadeOut(tween(130)))
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                translationX = swipeDragOffsetX.value
-                            },
-                        label = "dayScheduleCardSlide"
-                    ) { targetDate ->
-                        val targetDayCourses = remember(schedule, targetDate) { schedule.eventsOn(targetDate) }
-                        val targetNextDay = targetDate.plusDays(1)
-                        val targetNextDayCourses = remember(schedule, targetNextDay) { schedule.eventsOn(targetNextDay) }
-                        val isViewingToday = targetDate == today
-                        val focusEvent = if (isViewingToday) {
-                            targetDayCourses.firstOrNull { !it.start.isAfter(now) && it.end.isAfter(now) }
-                                ?: targetDayCourses.firstOrNull { it.end.isAfter(now) }
-                        } else {
-                            null
-                        }
 
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(11.dp)
-                        ) {
-                            if (targetDayCourses.isEmpty()) {
+                AnimatedVisibility(visible = state.isSyncing && state.syncProgress.isNotEmpty()) {
+                    Text(
+                        text = state.syncProgress,
+                        color = palette.accent,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+                    )
+                }
+
+                // Row 2: Week number + "本周" badge + date/semester + dynamic "今天" pill + < > buttons
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showWeekJumpDialog = true }
+                            .padding(vertical = 2.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "第 $selectedWeek 周",
+                                color = palette.textPrimary,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.4).sp
+                            )
+                            if (selectedWeek == currentActualWeek) {
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .iosCardSurface(
-                                            liquidGlassEnabled = state.liquidGlassEnabled,
-                                            cornerRadius = 18.dp
-                                        )
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(palette.accentSoft)
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 36.dp, horizontal = 24.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Text(
-                                            text = "当日无课",
-                                            color = palette.textPrimary,
-                                            fontSize = 16.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = "留一点时间，给自己。",
-                                            color = palette.textSecondary,
-                                            fontSize = 13.sp
-                                        )
-                                    }
-                                }
-                            } else {
-                                targetDayCourses.forEach { event ->
-                                    val note = state.notes.resolveFor(event)
-                                    IosCourseCard(
-                                        event = event,
-                                        note = note,
-                                        colorTheme = state.courseColorTheme,
-                                        isToday = isViewingToday,
-                                        isFocus = event == focusEvent,
-                                        now = now,
-                                        liquidGlassEnabled = state.liquidGlassEnabled,
-                                        onClick = { editingNoteEvent = event }
+                                    Text(
+                                        text = "本周",
+                                        color = palette.accent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 }
                             }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        val dateSubtitle = buildString {
+                            append("${state.selectedDate.monthValue}月${state.selectedDate.dayOfMonth}日")
+                            if (schedule.semesterCode.isNotBlank()) {
+                                append(" · ")
+                                append(schedule.semesterCode)
+                            }
+                        }
+                        Text(
+                            text = dateSubtitle,
+                            color = palette.textSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
-                            Spacer(modifier = Modifier.height(11.dp))
-                            TomorrowPreviewSection(
-                                isActuallyTomorrow = isViewingToday,
-                                nextDate = targetNextDay,
-                                courses = targetNextDayCourses,
-                                notes = state.notes,
-                                liquidGlassEnabled = state.liquidGlassEnabled,
-                                onCourseClick = { editingNoteEvent = it }
+                    // Dynamic "今天" capsule slides in ONLY when navigated away from today
+                    AnimatedVisibility(
+                        visible = state.selectedDate != today,
+                        enter = slideInHorizontally(initialOffsetX = { it / 2 }) + fadeIn(tween(180)),
+                        exit = slideOutHorizontally(targetOffsetX = { it / 2 }) + fadeOut(tween(150))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(palette.accentSoft)
+                                .clickable { viewModel.jumpToToday() }
+                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "今天",
+                                color = palette.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
-                }
-            }
-        }
 
-        // 2. Top iOS Large Title Navigation + Standalone Floating Week/Date Bar
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .onGloballyPositioned { coords ->
-                    floatingHeaderHeightPx = coords.size.height
-                }
-                .background(palette.background.copy(alpha = 0.88f))
-                .statusBarsPadding()
-                .padding(top = 22.dp, start = 16.dp, end = 16.dp, bottom = 4.dp)
-        ) {
-            // Liberated iOS Large Title Row directly over page background (zero card wrapper)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Drift",
-                        color = palette.textPrimary,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.6).sp
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    val weekText = if (selectedWeek > 0) "第 $selectedWeek 周" else "未开学"
-                    val subtitleText = if (state.isWeekGridView) {
-                        "${state.selectedDate.year}年${state.selectedDate.monthValue}月 · $weekText"
-                    } else {
-                        "${state.selectedDate.monthValue}月${state.selectedDate.dayOfMonth}日 周${weekdayChinese(state.selectedDate.dayOfWeek)} · $weekText"
-                    }
-                    Text(
-                        text = subtitleText,
-                        color = palette.textSecondary,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (state.selectedDate != today) {
-                    Text(
-                        text = "今天",
-                        color = palette.accent,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { viewModel.jumpToToday() }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-
-                if (state.isOfflineMode) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(if (palette.isDark) Color(0x1FFFFFFF) else Color(0x0D000000))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = IosIcons.CloudSlash,
-                            contentDescription = null,
-                            tint = palette.textSecondary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "离线模式",
-                            color = palette.textSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
-                }
-
-                IconButton(
-                    onClick = { viewModel.toggleWeekGridView() },
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = if (state.isWeekGridView) IosIcons.ListAgenda else IosIcons.Grid,
-                        contentDescription = if (state.isWeekGridView) "切回日视图" else "切到整周网格",
-                        tint = palette.textPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = { viewModel.syncNow() },
-                    enabled = !state.isSyncing,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    if (state.isSyncing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = palette.accent
-                        )
-                    } else {
-                        Icon(
-                            imageVector = IosIcons.ArrowClockwise,
-                            contentDescription = "同步课表",
-                            tint = palette.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-
-            AnimatedVisibility(visible = state.isSyncing && state.syncProgress.isNotEmpty()) {
-                Text(
-                    text = state.syncProgress,
-                    color = palette.accent,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Standalone Floating Week & Weekday Selector Bar
-            FloatingGlassBar(
-                backdropLayer = contentLayer,
-                backdropRootOffset = listRootOffset,
-                liquidGlassEnabled = state.liquidGlassEnabled,
-                cornerRadius = 22.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    // Week Switcher Row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        IconButton(
-                            onClick = { viewModel.shiftWeek(-1) },
-                            modifier = Modifier.size(28.dp)
+                    // Symmetrical < > circular buttons
+                    val navCircleBg = if (palette.isDark) Color(0x22FFFFFF) else Color(0x0F000000)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(navCircleBg)
+                                .clickable { viewModel.shiftWeek(-1) },
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = IosIcons.ChevronLeft,
                                 contentDescription = "上一周",
-                                tint = palette.textSecondary,
-                                modifier = Modifier.size(18.dp)
+                                tint = palette.accent,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
-
-                        Row(
+                        Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { showWeekJumpDialog = true }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (selectedWeek > 0) "第 $selectedWeek 周" else "开学前",
-                                color = palette.textPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-
-                        IconButton(
-                            onClick = { viewModel.shiftWeek(1) },
-                            modifier = Modifier.size(28.dp)
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(navCircleBg)
+                                .clickable { viewModel.shiftWeek(1) },
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = IosIcons.ChevronRight,
                                 contentDescription = "下一周",
-                                tint = palette.textSecondary,
-                                modifier = Modifier.size(18.dp)
+                                tint = palette.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Row 3: HorizontalPager Weekday Strip (Day View)
+                AnimatedVisibility(visible = !state.isWeekGridView) {
+                    HorizontalPager(
+                        state = weekPagerState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp)
+                            .padding(bottom = 8.dp)
+                    ) { page ->
+                        val pageMonday = schedule.semesterStart.plusWeeks(page.toLong())
+                        val pageDays = remember(pageMonday) { (0L..6L).map { pageMonday.plusDays(it) } }
+                        val highlightDate = if (page + 1 == selectedWeek) {
+                            state.selectedDate
+                        } else {
+                            pageDays[selectedDayIndex.coerceIn(0, 6)]
+                        }
+                        SpringSlidingWeekdayStrip(
+                            weekDays = pageDays,
+                            selectedDate = highlightDate,
+                            today = today,
+                            liquidGlassEnabled = false,
+                            hasCourseOn = { day -> schedule.eventsOn(day).isNotEmpty() },
+                            onSelectDate = { viewModel.selectDate(it) }
+                        )
+                    }
+                }
+
+                HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
+            }
+
+            // === Course Content Area ===
+            if (state.isWeekGridView) {
+                HorizontalPager(
+                    state = weekPagerState,
+                    userScrollEnabled = !isDraggingCourse,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) { page ->
+                    val pageWeek = page + 1
+                    val pageMonday = schedule.semesterStart.plusWeeks(page.toLong())
+                    val pageDays = remember(pageMonday) { (0L..6L).map { pageMonday.plusDays(it) } }
+
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = 8.dp,
+                            end = 8.dp,
+                            top = 8.dp,
+                            bottom = bottomContentPadding + 16.dp
+                        )
+                    ) {
+                        item {
+                            WeekGridScheduleCard(
+                                schedule = schedule,
+                                weekDays = pageDays,
+                                today = today,
+                                colorTheme = state.courseColorTheme,
+                                liquidGlassEnabled = state.liquidGlassEnabled,
+                                onCourseClick = { editingNoteEvent = it },
+                                onDragStateChanged = { isDraggingCourse = it },
+                                onCourseDropped = { event, targetDay, targetStart, targetEnd ->
+                                    pendingDragMove = PendingDragReschedule(
+                                        event = event,
+                                        week = pageWeek,
+                                        targetDay = targetDay,
+                                        targetStart = targetStart,
+                                        targetEnd = targetEnd
+                                    )
+                                },
+                                onEmptyCellLongPress = { weekday, section ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    addingCustomSlot = Triple(weekday, section, pageWeek)
+                                }
+                            )
+                        }
+                    }
+                }
+            } else {
+                val targetDayCourses = remember(schedule, state.selectedDate) { schedule.eventsOn(state.selectedDate) }
+                val targetNextDay = state.selectedDate.plusDays(1)
+                val targetNextDayCourses = remember(schedule, targetNextDay) { schedule.eventsOn(targetNextDay) }
+                val isViewingToday = state.selectedDate == today
+                val focusEvent = if (isViewingToday) {
+                    targetDayCourses.firstOrNull { !it.start.isAfter(now) && it.end.isAfter(now) }
+                        ?: targetDayCourses.firstOrNull { it.end.isAfter(now) }
+                } else {
+                    null
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(state.selectedDate) {
+                            var accum = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { accum = 0f },
+                                onHorizontalDrag = { _, dragAmount -> accum += dragAmount },
+                                onDragEnd = {
+                                    if (accum < -90f) {
+                                        viewModel.selectDate(state.selectedDate.plusDays(1))
+                                    } else if (accum > 90f) {
+                                        viewModel.selectDate(state.selectedDate.minusDays(1))
+                                    }
+                                    accum = 0f
+                                }
+                            )
+                        },
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 12.dp,
+                        bottom = bottomContentPadding + 16.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (targetDayCourses.isEmpty()) {
+                        item(key = "empty_day") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .iosCardSurface(
+                                        liquidGlassEnabled = state.liquidGlassEnabled,
+                                        cornerRadius = 16.dp,
+                                        hasWallpaper = mainBgBitmap != null
+                                    )
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 40.dp, horizontal = 24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "当日无课",
+                                        color = palette.textPrimary,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "留一点时间，给自己。",
+                                        color = palette.textSecondary,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(
+                            items = targetDayCourses,
+                            key = { "${it.rule.stableCourseKey}_${it.startSection}_${it.endSection}_${it.rule.overrideId ?: ""}" }
+                        ) { event ->
+                            val note = state.notes.resolveFor(event)
+                            IosCourseCard(
+                                event = event,
+                                note = note,
+                                colorTheme = state.courseColorTheme,
+                                isToday = isViewingToday,
+                                isFocus = event == focusEvent,
+                                now = now,
+                                liquidGlassEnabled = state.liquidGlassEnabled,
+                                hasWallpaper = mainBgBitmap != null,
+                                onClick = { editingNoteEvent = event },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    longPressedEvent = event
+                                }
                             )
                         }
                     }
 
-                    AnimatedVisibility(visible = !state.isWeekGridView) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            // Spring-Sliding Weekday Strip (Mon-Sun)
-                            SpringSlidingWeekdayStrip(
-                                weekDays = weekDays,
-                                selectedDate = state.selectedDate,
-                                today = today,
-                                liquidGlassEnabled = state.liquidGlassEnabled,
-                                hasCourseOn = { day -> schedule.eventsOn(day).isNotEmpty() },
-                                onSelectDate = { viewModel.selectDate(it) }
-                            )
-                        }
+                    item(key = "tomorrow_preview") {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        TomorrowPreviewSection(
+                            isActuallyTomorrow = isViewingToday,
+                            nextDate = targetNextDay,
+                            courses = targetNextDayCourses,
+                            notes = state.notes,
+                            liquidGlassEnabled = state.liquidGlassEnabled,
+                            onCourseClick = { editingNoteEvent = it }
+                        )
                     }
                 }
             }
@@ -1091,9 +1136,7 @@ private fun ScheduleMainPage(
 
     // Week Jump Dialog
     if (showWeekJumpDialog) {
-        var weekInput by remember(selectedWeek) {
-            mutableStateOf(if (selectedWeek > 0) selectedWeek.toString() else "1")
-        }
+        var weekInput by remember(selectedWeek) { mutableStateOf(selectedWeek.toString()) }
         val parsedWeek = weekInput.trim().toIntOrNull()
         val isValidWeek = parsedWeek != null && parsedWeek in 1..30
         AlertDialog(
@@ -1101,28 +1144,16 @@ private fun ScheduleMainPage(
             containerColor = palette.solidCard,
             titleContentColor = palette.textPrimary,
             textContentColor = palette.textSecondary,
-            title = {
-                Text(
-                    text = "跳转至指定周次",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            },
+            title = { Text(text = "跳转至指定周次", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "输入第 1 – 30 周快速切换课表视图",
-                        fontSize = 13.sp,
-                        color = palette.textSecondary
-                    )
+                    Text(text = "输入第 1 – 30 周快速切换课表视图", fontSize = 13.sp, color = palette.textSecondary)
                     OutlinedTextField(
                         value = weekInput,
-                        onValueChange = { raw ->
-                            weekInput = raw.filter { it.isDigit() }.take(2)
-                        },
+                        onValueChange = { raw -> weekInput = raw.filter { it.isDigit() }.take(2) },
                         singleLine = true,
                         label = { Text("目标周次") },
-                        placeholder = { Text("例如 12") },
+                        placeholder = { Text("例如 14") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1138,32 +1169,22 @@ private fun ScheduleMainPage(
                     },
                     enabled = isValidWeek
                 ) {
-                    Text(
-                        text = "跳转",
-                        color = if (isValidWeek) palette.accent else palette.textTertiary,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Text("跳转", color = if (isValidWeek) palette.accent else palette.textTertiary, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(
-                        onClick = {
-                            viewModel.jumpToToday()
-                            showWeekJumpDialog = false
-                        }
-                    ) {
-                        Text("回到本周", color = palette.accent)
-                    }
-                    TextButton(onClick = { showWeekJumpDialog = false }) {
-                        Text("取消", color = palette.textSecondary)
-                    }
+                    TextButton(onClick = {
+                        viewModel.jumpToToday()
+                        showWeekJumpDialog = false
+                    }) { Text("回到本周", color = palette.accent) }
+                    TextButton(onClick = { showWeekJumpDialog = false }) { Text("取消", color = palette.textSecondary) }
                 }
             }
         )
     }
 
-    // Course Note Editor ModalBottomSheet
+    // Course Note Editor ModalBottomSheet (Tap)
     val noteEvent = editingNoteEvent
     if (noteEvent != null) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1182,11 +1203,167 @@ private fun ScheduleMainPage(
                 onDelete = { scope ->
                     viewModel.deleteCourseNote(noteEvent, scope)
                     editingNoteEvent = null
-                }
+                },
+                onRestoreDefault = if (noteEvent.rule.isLocallyModified) {
+                    {
+                        if (noteEvent.rule.isCustom && noteEvent.rule.overrideId != null) {
+                            viewModel.removeOverride(noteEvent.rule.overrideId)
+                        } else {
+                            viewModel.resetCourseToDefault(noteEvent.rule.stableCourseKey)
+                        }
+                        editingNoteEvent = null
+                    }
+                } else null
             )
         }
     }
+
+    // Day View Long-Press Action Sheet
+    val lpEvent = longPressedEvent
+    if (lpEvent != null) {
+        CourseLongPressActionSheet(
+            event = lpEvent,
+            currentWeek = selectedWeek,
+            onDismiss = { longPressedEvent = null },
+            onEditDetails = {
+                editingFocusReschedule = false
+                editingOverrideEvent = lpEvent
+            },
+            onPickColor = { colorIdx ->
+                viewModel.addOrUpdateOverride(
+                    ScheduleOverride(
+                        type = if (lpEvent.rule.isCustom) ScheduleOverrideType.CUSTOM.raw else ScheduleOverrideType.MODIFY.raw,
+                        id = if (lpEvent.rule.isCustom && lpEvent.rule.overrideId != null) lpEvent.rule.overrideId else java.util.UUID.randomUUID().toString(),
+                        courseKey = lpEvent.rule.stableCourseKey,
+                        scope = ScheduleOverrideScope.ALL_WEEKS.raw,
+                        name = if (lpEvent.rule.isCustom) lpEvent.title else null,
+                        location = if (lpEvent.rule.isCustom) lpEvent.room else null,
+                        teacher = if (lpEvent.rule.isCustom) lpEvent.teacher else null,
+                        dayOfWeek = if (lpEvent.rule.isCustom) lpEvent.rule.weekday else null,
+                        startSection = if (lpEvent.rule.isCustom) lpEvent.startSection else null,
+                        endSection = if (lpEvent.rule.isCustom) lpEvent.endSection else null,
+                        weeks = if (lpEvent.rule.isCustom) lpEvent.rule.weeks else null,
+                        colorIndex = colorIdx
+                    ),
+                    toast = "已更换课程配色"
+                )
+            },
+            onReschedule = {
+                editingFocusReschedule = true
+                editingOverrideEvent = lpEvent
+            },
+            onSkipThisWeek = {
+                viewModel.addOrUpdateOverride(
+                    ScheduleOverride(
+                        type = ScheduleOverrideType.SKIP.raw,
+                        courseKey = lpEvent.rule.stableCourseKey,
+                        scope = ScheduleOverrideScope.SINGLE_WEEK.raw,
+                        targetWeek = selectedWeek,
+                        name = lpEvent.title
+                    ),
+                    toast = "已将「${lpEvent.title}」第 $selectedWeek 周设为停课"
+                )
+            },
+            onHideAllWeeks = {
+                if (lpEvent.rule.isCustom && lpEvent.rule.overrideId != null) {
+                    viewModel.removeOverride(lpEvent.rule.overrideId)
+                } else {
+                    viewModel.addOrUpdateOverride(
+                        ScheduleOverride(
+                            type = ScheduleOverrideType.SKIP.raw,
+                            courseKey = lpEvent.rule.stableCourseKey,
+                            scope = ScheduleOverrideScope.ALL_WEEKS.raw,
+                            name = lpEvent.title
+                        ),
+                        toast = "已隐藏整门课程「${lpEvent.title}」"
+                    )
+                }
+            },
+            onRestoreDefault = {
+                viewModel.resetCourseToDefault(lpEvent.rule.stableCourseKey)
+            }
+        )
+    }
+
+    // Edit Course / Reschedule Dialog
+    val editEv = editingOverrideEvent
+    if (editEv != null) {
+        EditCourseOverrideDialog(
+            event = editEv,
+            currentWeek = selectedWeek,
+            focusReschedule = editingFocusReschedule,
+            onDismiss = { editingOverrideEvent = null },
+            onSave = { override -> viewModel.addOrUpdateOverride(override) }
+        )
+    }
+
+    // Add Custom Event Dialog (Week Grid empty cell long-press)
+    val customSlot = addingCustomSlot
+    if (customSlot != null) {
+        AddCustomEventDialog(
+            initialWeekday = customSlot.first,
+            initialStartSection = customSlot.second,
+            currentWeek = customSlot.third,
+            onDismiss = { addingCustomSlot = null },
+            onSave = { override -> viewModel.addOrUpdateOverride(override, toast = "已添加自建日程") }
+        )
+    }
+
+    // Drag-to-Reschedule Confirm Dialog (Week Grid drop)
+    val dragMove = pendingDragMove
+    if (dragMove != null) {
+        DragRescheduleConfirmDialog(
+            event = dragMove.event,
+            currentWeek = dragMove.week,
+            targetDay = dragMove.targetDay,
+            targetStartSection = dragMove.targetStart,
+            targetEndSection = dragMove.targetEnd,
+            onDismiss = { pendingDragMove = null },
+            onApplySingleWeek = {
+                viewModel.addOrUpdateOverride(
+                    ScheduleOverride(
+                        type = ScheduleOverrideType.MODIFY.raw,
+                        courseKey = dragMove.event.rule.stableCourseKey,
+                        scope = ScheduleOverrideScope.SINGLE_WEEK.raw,
+                        targetWeek = dragMove.week,
+                        name = dragMove.event.title,
+                        dayOfWeek = dragMove.targetDay,
+                        startSection = dragMove.targetStart,
+                        endSection = dragMove.targetEnd
+                    ),
+                    toast = "已调整第 ${dragMove.week} 周上课时间"
+                )
+            },
+            onApplyAllWeeks = {
+                viewModel.addOrUpdateOverride(
+                    ScheduleOverride(
+                        type = if (dragMove.event.rule.isCustom) ScheduleOverrideType.CUSTOM.raw else ScheduleOverrideType.MODIFY.raw,
+                        id = if (dragMove.event.rule.isCustom && dragMove.event.rule.overrideId != null) dragMove.event.rule.overrideId else java.util.UUID.randomUUID().toString(),
+                        courseKey = dragMove.event.rule.stableCourseKey,
+                        scope = ScheduleOverrideScope.ALL_WEEKS.raw,
+                        name = dragMove.event.title,
+                        location = dragMove.event.room,
+                        teacher = dragMove.event.teacher,
+                        dayOfWeek = dragMove.targetDay,
+                        startSection = dragMove.targetStart,
+                        endSection = dragMove.targetEnd,
+                        weeks = if (dragMove.event.rule.isCustom) dragMove.event.rule.weeks else null,
+                        colorIndex = dragMove.event.rule.colorIndexOverride
+                    ),
+                    toast = "已调整全部周次上课时间"
+                )
+            }
+        )
+    }
 }
+
+private data class PendingDragReschedule(
+    val event: CourseEvent,
+    val week: Int,
+    val targetDay: Int,
+    val targetStart: Int,
+    val targetEnd: Int
+)
 
 @Composable
 private fun SpringSlidingWeekdayStrip(
@@ -1441,6 +1618,7 @@ private fun BottomCapsuleAction(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun IosCourseCard(
     event: CourseEvent,
@@ -1450,23 +1628,18 @@ private fun IosCourseCard(
     isFocus: Boolean,
     now: LocalDateTime,
     liquidGlassEnabled: Boolean,
-    onClick: () -> Unit
+    hasWallpaper: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
-    val courseAccent = CoursePalette.accentColor(event.title, colorTheme, palette.isDark)
-    val isOngoing = isToday && !event.start.isAfter(now) && event.end.isAfter(now)
+    val courseAccent = CoursePalette.accentColor(
+        title = event.title,
+        theme = colorTheme,
+        isDark = palette.isDark,
+        colorIndexOverride = event.rule.colorIndexOverride
+    )
     val isFinished = isToday && !event.end.isAfter(now)
-
-    val statusBadge: String? = when {
-        !isToday -> null
-        isOngoing -> "进行中"
-        isFocus -> {
-            val mins = maxOf(1L, ChronoUnit.MINUTES.between(now, event.start) + 1L)
-            "${mins}分钟后"
-        }
-        isFinished -> "已结束"
-        else -> null
-    }
 
     Box(
         modifier = Modifier
@@ -1474,120 +1647,100 @@ private fun IosCourseCard(
             .iosCardSurface(
                 liquidGlassEnabled = liquidGlassEnabled,
                 highlighted = isFocus,
-                cornerRadius = 18.dp
+                cornerRadius = 16.dp,
+                hasWallpaper = hasWallpaper
             )
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 15.dp, vertical = 16.dp)
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(3.dp)
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(
-                            when {
-                                isFinished -> palette.separator
-                                isFocus -> palette.accent
-                                else -> courseAccent
-                            }
-                        )
-                )
+            Box(
+                modifier = Modifier
+                    .width(3.5.dp)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(if (isFinished) palette.separator else courseAccent)
+            )
 
-                Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(12.dp))
 
-                Column(modifier = Modifier.width(84.dp)) {
-                    Text(
-                        text = event.timeRangeLabel(),
-                        color = if (isFocus) palette.accent else palette.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = event.sectionLabel(),
-                        color = palette.textSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top
+                ) {
                     Text(
                         text = event.title,
                         color = if (isFinished) palette.textSecondary else palette.textPrimary,
-                        fontSize = 15.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    val detail = buildString {
-                        append(event.room.ifBlank { "教室待定" })
-                        if (event.teacher.isNotBlank()) {
-                            append(" · ")
-                            append(event.teacher)
-                        }
-                    }
-                    Text(
-                        text = detail,
-                        color = palette.textSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (statusBadge != null) {
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(99.dp))
-                            .background(if (isFocus) palette.accentSoft else palette.separator)
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                            .background(courseAccent.copy(alpha = if (palette.isDark) 0.22f else 0.13f))
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
                     ) {
                         Text(
-                            text = statusBadge,
-                            color = if (isFocus) palette.accent else palette.textSecondary,
+                            text = event.sectionLabel(),
+                            color = courseAccent,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
                     }
                 }
-            }
 
-            if (note != null) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 15.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = IosIcons.PencilLine,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = note.text,
-                        color = palette.textSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Spacer(modifier = Modifier.height(6.dp))
+
+                val metaText = buildString {
+                    append(event.timeRangeLabel())
+                    if (event.room.isNotBlank()) {
+                        append("  ")
+                        append(event.room)
+                    }
+                    if (event.teacher.isNotBlank()) {
+                        append("  ")
+                        append(event.teacher)
+                    }
+                }
+                Text(
+                    text = metaText,
+                    color = palette.textSecondary,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                if (note != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = IosIcons.PencilLine,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = note.text,
+                            color = palette.textSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -1695,7 +1848,8 @@ private fun CourseNoteSheetContent(
     event: CourseEvent,
     notes: CourseNotesSnapshot,
     onSave: (NoteScope, String) -> Unit,
-    onDelete: (NoteScope) -> Unit
+    onDelete: (NoteScope) -> Unit,
+    onRestoreDefault: (() -> Unit)? = null
 ) {
     val palette = LocalGlassPalette.current
     val initialSessionNote = notes.sessionNoteFor(event)
@@ -1732,6 +1886,19 @@ private fun CourseNoteSheetContent(
             fontSize = 12.sp,
             color = palette.textSecondary
         )
+        if (onRestoreDefault != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = if (event.rule.isCustom) "删除该自建日程" else "恢复教务默认安排",
+                color = palette.accent,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onRestoreDefault() }
+                    .padding(vertical = 3.dp)
+            )
+        }
 
         Spacer(modifier = Modifier.height(14.dp))
 
@@ -1841,18 +2008,33 @@ private fun WeekGridScheduleCard(
     today: LocalDate,
     colorTheme: CourseColorTheme,
     liquidGlassEnabled: Boolean,
-    onCourseClick: (CourseEvent) -> Unit
+    onCourseClick: (CourseEvent) -> Unit,
+    onDragStateChanged: (Boolean) -> Unit = {},
+    onCourseDropped: (CourseEvent, Int, Int, Int) -> Unit = { _, _, _, _ -> },
+    onEmptyCellLongPress: (Int, Int) -> Unit = { _, _ -> }
 ) {
     val palette = LocalGlassPalette.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val dayEvents = remember(schedule, weekDays) {
         weekDays.map { schedule.eventsOn(it) }
     }
     val maxSection = remember(dayEvents) {
         maxOf(10, dayEvents.flatten().maxOfOrNull { it.endSection } ?: 10).coerceAtMost(14)
     }
-    val slotHeight = 54.dp
+    val slotHeight = 56.dp
+    val slotHeightPx = with(density) { slotHeight.toPx() }
+    val leftAxisWidth = 34.dp
+    val leftAxisWidthPx = with(density) { leftAxisWidth.toPx() }
 
-    // Pure Apple Calendar week grid: NO heavy white card wrapper or drop shadow
+    // Drag-to-reschedule state
+    var draggingEvent by remember { mutableStateOf<CourseEvent?>(null) }
+    var dragOriginCol by remember { mutableIntStateOf(0) }
+    var dragOriginTopPx by remember { mutableStateOf(0f) }
+    var dragDelta by remember { mutableStateOf(Offset.Zero) }
+    var dragTargetCol by remember { mutableIntStateOf(0) }
+    var dragTargetStartSec by remember { mutableIntStateOf(1) }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1863,7 +2045,7 @@ private fun WeekGridScheduleCard(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Spacer(modifier = Modifier.width(22.dp))
+            Spacer(modifier = Modifier.width(leftAxisWidth))
             weekDays.forEach { day ->
                 val isToday = day == today
                 Column(
@@ -1898,13 +2080,16 @@ private fun WeekGridScheduleCard(
         Spacer(modifier = Modifier.height(8.dp))
         HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
 
-        // Grid Body: 0.5dp hairline horizontal period lines + Apple Calendar course blocks
         val totalHeight = slotHeight * maxSection
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(totalHeight)
         ) {
+            val totalGridWidthPx = with(density) { maxWidth.toPx() }
+            val colWidthPx = ((totalGridWidthPx - leftAxisWidthPx) / 7f).coerceAtLeast(1f)
+            val colWidthDp = with(density) { colWidthPx.toDp() }
+
             // Background 0.5dp hairline period dividers
             Column(modifier = Modifier.fillMaxSize()) {
                 for (p in 1..maxSection) {
@@ -1917,7 +2102,7 @@ private fun WeekGridScheduleCard(
                             HorizontalDivider(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 22.dp),
+                                    .padding(start = leftAxisWidth),
                                 thickness = 0.5.dp,
                                 color = if (palette.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.055f)
                             )
@@ -1927,34 +2112,65 @@ private fun WeekGridScheduleCard(
             }
 
             Row(modifier = Modifier.fillMaxSize()) {
-                // Left period numbers column
+                // Left period numbers + exact start/end times column
                 Column(
                     modifier = Modifier
-                        .width(22.dp)
+                        .width(leftAxisWidth)
                         .height(totalHeight)
                 ) {
                     for (p in 1..maxSection) {
-                        Box(
+                        val pt = schedule.periods[p] ?: DEFAULT_COLLEGE_PERIODS[p]
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(slotHeight),
-                            contentAlignment = Alignment.Center
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
                             Text(
                                 text = p.toString(),
-                                color = palette.textTertiary,
-                                fontSize = 10.sp
+                                color = palette.textPrimary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                lineHeight = 11.sp
                             )
+                            if (pt != null && pt.startMinutes >= 0) {
+                                Text(
+                                    text = formatMinutes(pt.startMinutes),
+                                    color = palette.textTertiary,
+                                    fontSize = 7.5.sp,
+                                    lineHeight = 9.sp,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = formatMinutes(pt.endMinutes),
+                                    color = palette.textTertiary.copy(alpha = 0.72f),
+                                    fontSize = 7.5.sp,
+                                    lineHeight = 9.sp,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
 
                 // 7 Day Columns
-                dayEvents.forEach { events ->
+                dayEvents.forEachIndexed { colIndex, events ->
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .height(totalHeight)
+                            .pointerInput(colIndex, maxSection) {
+                                detectTapGestures(
+                                    onLongPress = { offset ->
+                                        val sec = ((offset.y / slotHeightPx).toInt() + 1).coerceIn(1, maxSection)
+                                        val occupied = events.any { sec in it.startSection..it.endSection }
+                                        if (!occupied) {
+                                            onEmptyCellLongPress(colIndex + 1, sec)
+                                        }
+                                    }
+                                )
+                            }
                     ) {
                         events.forEach { event ->
                             val startSec = event.startSection.coerceIn(1, maxSection)
@@ -1963,7 +2179,12 @@ private fun WeekGridScheduleCard(
                             val topOffset = slotHeight * (startSec - 1)
                             val blockHeight = slotHeight * span
 
-                            val accent = CoursePalette.accentColor(event.title, colorTheme, palette.isDark)
+                            val accent = CoursePalette.accentColor(
+                                title = event.title,
+                                theme = colorTheme,
+                                isDark = palette.isDark,
+                                colorIndexOverride = event.rule.colorIndexOverride
+                            )
                             val fill = accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f)
                             val titleTextColor = if (palette.isDark) {
                                 lerp(accent, Color.White, 0.52f)
@@ -1972,17 +2193,63 @@ private fun WeekGridScheduleCard(
                             }
                             val roomTextColor = titleTextColor.copy(alpha = 0.78f)
                             val shape = RoundedCornerShape(8.dp)
+                            val isBeingDragged = draggingEvent == event
 
-                            // Apple Calendar block: NO outer border, 3dp rounded left accent bar + soft same-hue fill
                             Row(
                                 modifier = Modifier
                                     .offset(y = topOffset)
                                     .fillMaxWidth()
                                     .height(blockHeight)
                                     .padding(horizontal = 1.5.dp, vertical = 1.5.dp)
+                                    .graphicsLayer { alpha = if (isBeingDragged) 0.25f else 1f }
                                     .clip(shape)
                                     .background(fill)
                                     .clickable { onCourseClick(event) }
+                                    .pointerInput(event, colIndex, colWidthPx, slotHeightPx, maxSection) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                draggingEvent = event
+                                                dragOriginCol = colIndex
+                                                dragOriginTopPx = (startSec - 1) * slotHeightPx
+                                                dragDelta = Offset.Zero
+                                                dragTargetCol = colIndex
+                                                dragTargetStartSec = startSec
+                                                onDragStateChanged(true)
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragDelta += dragAmount
+                                                val newCol = (dragOriginCol + (dragDelta.x / colWidthPx).roundToInt()).coerceIn(0, 6)
+                                                val newStart = (((dragOriginTopPx + dragDelta.y) / slotHeightPx).roundToInt() + 1)
+                                                    .coerceIn(1, (maxSection - span + 1).coerceAtLeast(1))
+                                                if (newCol != dragTargetCol || newStart != dragTargetStartSec) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                                dragTargetCol = newCol
+                                                dragTargetStartSec = newStart
+                                            },
+                                            onDragEnd = {
+                                                val movedEvent = draggingEvent
+                                                val finalDay = dragTargetCol + 1
+                                                val finalStart = dragTargetStartSec
+                                                val finalEnd = (finalStart + span - 1).coerceAtMost(maxSection)
+                                                draggingEvent = null
+                                                dragDelta = Offset.Zero
+                                                onDragStateChanged(false)
+                                                if (movedEvent != null &&
+                                                    (finalDay != movedEvent.rule.weekday || finalStart != movedEvent.startSection)
+                                                ) {
+                                                    onCourseDropped(movedEvent, finalDay, finalStart, finalEnd)
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                draggingEvent = null
+                                                dragDelta = Offset.Zero
+                                                onDragStateChanged(false)
+                                            }
+                                        )
+                                    }
                                     .padding(start = 2.dp, end = 3.dp, top = 3.dp, bottom = 3.dp)
                             ) {
                                 Box(
@@ -2018,6 +2285,67 @@ private fun WeekGridScheduleCard(
                             }
                         }
                     }
+                }
+            }
+
+            // Blue dashed target drop outline + floating drag preview card
+            val activeDrag = draggingEvent
+            if (activeDrag != null) {
+                val span = (activeDrag.endSection - activeDrag.startSection + 1).coerceAtLeast(1)
+                val targetLeftDp = leftAxisWidth + colWidthDp * dragTargetCol
+                val targetTopDp = slotHeight * (dragTargetStartSec - 1)
+                val targetHeightDp = slotHeight * span
+                val accent = palette.accent
+
+                // Dashed drop indicator
+                Canvas(
+                    modifier = Modifier
+                        .offset(x = targetLeftDp, y = targetTopDp)
+                        .width(colWidthDp)
+                        .height(targetHeightDp)
+                        .padding(2.dp)
+                        .zIndex(5f)
+                ) {
+                    drawRoundRect(
+                        color = accent.copy(alpha = 0.12f),
+                        cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = accent,
+                        cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+                        style = Stroke(
+                            width = 1.5.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                        )
+                    )
+                }
+
+                // Floating preview card following finger
+                val previewOffsetX = (leftAxisWidthPx + dragOriginCol * colWidthPx + dragDelta.x).roundToInt()
+                val previewOffsetY = (dragOriginTopPx + dragDelta.y).roundToInt()
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(previewOffsetX, previewOffsetY) }
+                        .width(colWidthDp)
+                        .height(targetHeightDp)
+                        .zIndex(10f)
+                        .graphicsLayer {
+                            scaleX = 1.05f
+                            scaleY = 1.05f
+                            shadowElevation = 12f
+                        }
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(accent.copy(alpha = 0.90f))
+                        .padding(4.dp)
+                ) {
+                    Text(
+                        text = activeDrag.title,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

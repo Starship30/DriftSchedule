@@ -27,7 +27,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -147,49 +149,81 @@ private const val LIQUID_GLASS_LENS_AGSL = """
 fun Modifier.iosCardSurface(
     liquidGlassEnabled: Boolean,
     highlighted: Boolean = false,
-    cornerRadius: Dp = 20.dp
+    cornerRadius: Dp = 16.dp,
+    hasWallpaper: Boolean = false
 ): Modifier {
     val palette = LocalGlassPalette.current
     val shape = RoundedCornerShape(cornerRadius)
 
-    if (liquidGlassEnabled) {
+    if (hasWallpaper || liquidGlassEnabled) {
         val fillColor = if (palette.isDark) {
-            if (highlighted) Color(0xFF222225).copy(alpha = 0.76f) else Color(0xFF18181A).copy(alpha = 0.68f)
+            if (hasWallpaper) {
+                if (highlighted) Color(0xFF1C1C1E).copy(alpha = 0.78f) else Color(0xFF1C1C1E).copy(alpha = 0.68f)
+            } else {
+                if (highlighted) Color(0xFF222225) else Color(0xFF1C1C1E)
+            }
         } else {
-            if (highlighted) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.74f)
+            if (hasWallpaper) {
+                if (highlighted) Color.White.copy(alpha = 0.86f) else Color.White.copy(alpha = 0.78f)
+            } else {
+                Color.White
+            }
         }
-        val borderBrush = if (palette.isDark) {
-            Brush.verticalGradient(
-                listOf(
-                    Color.White.copy(alpha = 0.14f),
-                    Color.Transparent
-                )
-            )
+        val borderColor = if (hasWallpaper) {
+            if (palette.isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.55f)
         } else {
-            Brush.verticalGradient(
-                listOf(
-                    Color.White.copy(alpha = 0.45f),
-                    Color.Transparent,
-                    Color.Black.copy(alpha = 0.05f)
-                )
-            )
+            if (palette.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.04f)
         }
+        // Strictly ZERO drop shadow on regular content cards (pure luminance hierarchy)
         return this
-            .shadow(
-                elevation = if (palette.isDark) 4.dp else 6.dp,
-                shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.26f else 0.06f),
-                spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.30f else 0.08f)
-            )
             .clip(shape)
             .background(fillColor)
-            .border(BorderStroke(0.55.dp, borderBrush), shape)
+            .border(BorderStroke(0.5.dp, borderColor), shape)
     }
 
     return this
         .clip(shape)
         .background(palette.solidCard)
-        .border(BorderStroke(0.5.dp, palette.solidCardBorder), shape)
+}
+
+/**
+ * Unified iOS 18 circular top-bar action button:
+ * 36dp light-gray circular surface with theme-blue icon, wrapped in a >=48dp touch target.
+ */
+@Composable
+fun IosCircleIconButton(
+    icon: ImageVector,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tint: Color = LocalGlassPalette.current.accent,
+    circleSize: Dp = 36.dp
+) {
+    val palette = LocalGlassPalette.current
+    val circleBg = if (palette.isDark) Color(0x26FFFFFF) else Color(0x12000000)
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(circleSize)
+                .clip(CircleShape)
+                .background(circleBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (enabled) tint else palette.textTertiary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
 }
 
 /**
@@ -240,10 +274,10 @@ fun FloatingGlassBar(
     Box(
         modifier = modifier
             .shadow(
-                elevation = if (palette.isDark) 10.dp else 12.dp,
+                elevation = if (palette.isDark) 8.dp else 7.dp,
                 shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.40f else 0.08f),
-                spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.45f else 0.11f)
+                ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.30f else 0.05f),
+                spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.34f else 0.07f)
             )
             .onGloballyPositioned { coords ->
                 barRootOffset = coords.positionInRoot()
