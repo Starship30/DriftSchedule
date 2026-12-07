@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -45,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -91,7 +93,7 @@ fun LifeScreen(
 
     fun formatUsageSubtitle(meter: UtilityMeter?, stats: UtilityUsageStats?): String {
         if (meter == null) return "未绑定表具"
-        val baseName = meter.meterName.ifBlank { meter.shortLabel }
+        val baseName = meter.eqptName.ifBlank { meter.shortLabel }
         if (stats == null) return baseName
         return "$baseName · 日均 ${String.format("%.1f", stats.dailyAvg)}${meter.unit}（约${stats.estimatedDays}天）"
     }
@@ -340,7 +342,7 @@ fun LifeScreen(
                                     color = if (isLowBalance) orangeWarn else palette.textPrimary,
                                     fontSize = 22.sp,
                                     fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum"
+                                    style = TextStyle(fontFeatureSettings = "tnum")
                                 )
                             }
                         }
@@ -362,7 +364,7 @@ fun LifeScreen(
                                     color = palette.textPrimary,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum"
+                                    style = TextStyle(fontFeatureSettings = "tnum")
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
@@ -375,7 +377,7 @@ fun LifeScreen(
                                     color = palette.textPrimary,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum"
+                                    style = TextStyle(fontFeatureSettings = "tnum")
                                 )
                             }
                         }
@@ -710,7 +712,7 @@ private fun LifeHorizontalMeterCard(
                 color = warningColor ?: palette.textPrimary,
                 fontSize = 23.sp,
                 fontWeight = FontWeight.Bold,
-                fontFeatureSettings = "tnum"
+                style = TextStyle(fontFeatureSettings = "tnum")
             )
             if (unit.isNotBlank()) {
                 Spacer(modifier = Modifier.width(3.dp))

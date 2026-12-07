@@ -49,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -520,7 +521,7 @@ private fun IosExamCountdownCard(
     onClick: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
-    val days = exam.daysUntil(today)
+    val days = exam.daysRemainingFrom(today)
     val cleanLocation = remember(exam.placeName, exam.seatNo) {
         deduplicateExamLocation(exam.placeName, exam.seatNo)
     }
@@ -553,7 +554,7 @@ private fun IosExamCountdownCard(
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = exam.examType.ifBlank { "期末考试" },
+                        text = exam.examTypeName.ifBlank { "期末考试" },
                         color = palette.accent,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -592,7 +593,7 @@ private fun IosExamCountdownCard(
                 color = if (isEnded) palette.textTertiary else palette.accent,
                 fontSize = if (days != null && days >= 2L && !isEnded) 26.sp else 16.sp,
                 fontWeight = FontWeight.Bold,
-                fontFeatureSettings = "tnum"
+                style = TextStyle(fontFeatureSettings = "tnum")
             )
             if (days != null && days >= 2L && !isEnded) {
                 Text(
