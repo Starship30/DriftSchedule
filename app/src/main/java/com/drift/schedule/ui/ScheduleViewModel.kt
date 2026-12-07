@@ -7,7 +7,9 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.drift.schedule.MainActivity
 import com.drift.schedule.automation.ClassAutomationManager
+import com.drift.schedule.automation.FloatingNotificationOverlay
 import com.drift.schedule.data.AccountCredentials
 import com.drift.schedule.data.AppPreferences
 import com.drift.schedule.data.CachedSchedule
@@ -57,6 +59,10 @@ data class ScheduleUiState(
     val grades: GradeSnapshot = GradeSnapshot(),
     val isSyncingAcademic: Boolean = false,
     val examReminderEnabled: Boolean = true,
+    val classReminderEnabled: Boolean = true,
+    val classReminderLeadMinutes: Int = 15,
+    val floatingNotificationEnabled: Boolean = false,
+    val disclaimerAccepted: Boolean = false,
     val gradeAlertEnabled: Boolean = true,
     val gradeHideScores: Boolean = false,
     val themeMode: String = "system",
@@ -120,6 +126,10 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             exams = examRepository.load(),
             grades = gradeRepository.load(),
             examReminderEnabled = appPreferences.examReminderEnabled,
+            classReminderEnabled = appPreferences.classReminderEnabled,
+            classReminderLeadMinutes = appPreferences.classReminderLeadMinutes,
+            floatingNotificationEnabled = appPreferences.floatingNotificationEnabled,
+            disclaimerAccepted = appPreferences.disclaimerAccepted,
             gradeAlertEnabled = appPreferences.gradeAlertEnabled,
             gradeHideScores = appPreferences.gradeHideScores,
             themeMode = appPreferences.themeMode,
@@ -949,6 +959,40 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         appPreferences.examReminderEnabled = enabled
         _uiState.update { it.copy(examReminderEnabled = enabled) }
         ClassAutomationManager.scheduleNextExamReminder(getApplication())
+    }
+
+    fun setClassReminderEnabled(enabled: Boolean) {
+        appPreferences.classReminderEnabled = enabled
+        _uiState.update { it.copy(classReminderEnabled = enabled) }
+        ClassAutomationManager.scheduleNextClassReminder(getApplication())
+    }
+
+    fun setClassReminderLeadMinutes(minutes: Int) {
+        val clean = minutes.coerceIn(5, 60)
+        appPreferences.classReminderLeadMinutes = clean
+        _uiState.update { it.copy(classReminderLeadMinutes = clean) }
+        ClassAutomationManager.scheduleNextClassReminder(getApplication())
+    }
+
+    fun setFloatingNotificationEnabled(enabled: Boolean) {
+        appPreferences.floatingNotificationEnabled = enabled
+        _uiState.update { it.copy(floatingNotificationEnabled = enabled) }
+    }
+
+    fun previewFloatingNotification() {
+        val app = getApplication<Application>()
+        FloatingNotificationOverlay.show(
+            context = app,
+            title = "上课提醒 · 高等数学（示例）",
+            body = "08:00 开课（15 分钟后）· 理科楼 A302（点击跳转课表，上滑关闭）",
+            accentColor = android.graphics.Color.parseColor("#007AFF"),
+            targetTab = MainActivity.TAB_SCHEDULE
+        )
+    }
+
+    fun acceptDisclaimer() {
+        appPreferences.disclaimerAccepted = true
+        _uiState.update { it.copy(disclaimerAccepted = true) }
     }
 
     fun setGradeAlertEnabled(enabled: Boolean) {

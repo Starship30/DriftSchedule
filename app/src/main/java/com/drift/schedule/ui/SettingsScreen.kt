@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -63,6 +64,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -1542,7 +1545,75 @@ private fun NotificationsSettingsContent(
     val palette = LocalGlassPalette.current
     val context = LocalContext.current
 
-    IosSettingsSection(title = "课程自动化") {
+    IosSettingsSection(title = "课程提醒与自动化") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "上课提醒",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textPrimary
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "上课前 ${state.classReminderLeadMinutes} 分钟弹出横幅/悬浮窗提醒教室与开课时间。",
+                    fontSize = 12.sp,
+                    color = palette.textSecondary
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            IosSwitch(
+                checked = state.classReminderEnabled,
+                onCheckedChange = { wantEnable ->
+                    if (wantEnable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        !ClassAutomationManager.hasNotificationPermission(context)
+                    ) {
+                        onRequestNotificationPermission()
+                    }
+                    viewModel.setClassReminderEnabled(wantEnable)
+                }
+            )
+        }
+
+        if (state.classReminderEnabled) {
+            Spacer(modifier = Modifier.height(10.dp))
+            val leadOptions = listOf(10, 15, 20, 30)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (palette.isDark) Color(0x1EFFFFFF) else Color(0x0F000000))
+                    .padding(3.dp)
+            ) {
+                leadOptions.forEach { mins ->
+                    val selected = state.classReminderLeadMinutes == mins
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) palette.solidCard else Color.Transparent)
+                            .clickable { viewModel.setClassReminderLeadMinutes(mins) }
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "提前 ${mins} 分",
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) palette.textPrimary else palette.textSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
+        Spacer(modifier = Modifier.height(12.dp))
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -1603,6 +1674,91 @@ private fun NotificationsSettingsContent(
                     }
                 }
             )
+        }
+    }
+
+    IosSettingsSection(title = "通知悬浮窗") {
+        var hasOverlayPerm by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+            hasOverlayPerm = Settings.canDrawOverlays(context)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "顶部悬浮窗提醒",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textPrimary
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = if (hasOverlayPerm) {
+                        "上课、考前、水电预警与出分时在屏幕顶部弹出轻量卡片（6 秒自动收起，零后台常驻）。"
+                    } else {
+                        "需授予「显示在其他应用上层」权限，开启后提醒将在顶部弹出悬浮卡片，点击直达对应页面。"
+                    },
+                    fontSize = 12.sp,
+                    color = palette.textSecondary
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            IosSwitch(
+                checked = state.floatingNotificationEnabled && hasOverlayPerm,
+                onCheckedChange = { wantEnable ->
+                    if (wantEnable && !Settings.canDrawOverlays(context)) {
+                        viewModel.setFloatingNotificationEnabled(true)
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        runCatching { context.startActivity(intent) }
+                            .onFailure {
+                                Toast.makeText(context, "请到系统设置中授予悬浮窗权限", Toast.LENGTH_LONG).show()
+                            }
+                    } else {
+                        viewModel.setFloatingNotificationEnabled(wantEnable)
+                    }
+                }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilledTonalButton(
+                onClick = {
+                    if (!Settings.canDrawOverlays(context)) {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        runCatching { context.startActivity(intent) }
+                        Toast.makeText(context, "请先授予「悬浮窗」权限后再预览", Toast.LENGTH_SHORT).show()
+                    } else {
+                        viewModel.previewFloatingNotification()
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("预览悬浮窗", fontSize = 13.sp)
+            }
+            OutlinedButton(
+                onClick = {
+                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching { context.startActivity(intent) }
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("系统横幅设置", fontSize = 13.sp)
+            }
         }
     }
 
@@ -1849,6 +2005,22 @@ private fun AboutSettingsContent() {
             Text(text = "Drift", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
             Text(text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", fontSize = 13.sp, color = palette.textSecondary)
         }
+    }
+
+    IosSettingsSection(title = "免责声明与隐私说明") {
+        Text(
+            text = "1. 非官方第三方工具\n" +
+                "Drift 为在校学生独立开发的非盈利个人辅助工具，与韩山师范学院官方及教务处、后勤集团、现代教育技术中心无任何隶属、授权或合作关系。\n\n" +
+                "2. 数据准确性与提醒免责\n" +
+                "课表、考试安排、成绩、宿舍水电余额及校园网状态均实时拉取自学校公开服务接口，受校园网/WebVPN 波动、系统维护、临时调课或接口变更影响，数据及提醒可能存在延迟或偏差。所有信息仅供参考，请务必以学校官方教务系统、学院通知及现场公告为准；开发者不对因数据误差、提醒未送达或延迟导致的迟到、漏课、漏考、断水断电等任何直接或间接后果承担责任。\n\n" +
+                "3. 隐私与本地安全\n" +
+                "本应用不设第三方账号数据库，不上传、不收集、不共享任何个人身份、课表、成绩或消费信息。登录凭证（Token）仅使用 Android Keystore 本地加密存储，绝不保存明文密码；除主动使用双人课表共享功能外，所有网络请求仅直接与学校官方服务器通信。\n\n" +
+                "4. 合理使用与合规配合\n" +
+                "本工具仅供个人日常学习与生活查询使用，请勿高频恶意请求或进行任何影响学校服务器正常运行的违规操作。如学校官方或相关管理部门提出异议，开发者将第一时间配合整改或停止维护。",
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            color = palette.textSecondary
+        )
     }
 
     IosSettingsSection(title = "网络同步诊断日志（已自动脱敏）") {

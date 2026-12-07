@@ -120,6 +120,26 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_EXAM_REMINDER_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_EXAM_REMINDER_ENABLED, value).apply()
 
+    var classReminderEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CLASS_REMINDER_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_CLASS_REMINDER_ENABLED, value).apply()
+
+    var classReminderLeadMinutes: Int
+        get() = prefs.getInt(KEY_CLASS_REMINDER_LEAD_MINUTES, 15).coerceIn(5, 60)
+        set(value) = prefs.edit().putInt(KEY_CLASS_REMINDER_LEAD_MINUTES, value.coerceIn(5, 60)).apply()
+
+    var lastClassReminderKey: String
+        get() = prefs.getString(KEY_LAST_CLASS_REMINDER_KEY, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_LAST_CLASS_REMINDER_KEY, value).apply()
+
+    var floatingNotificationEnabled: Boolean
+        get() = prefs.getBoolean(KEY_FLOATING_NOTIFICATION_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_FLOATING_NOTIFICATION_ENABLED, value).apply()
+
+    var disclaimerAccepted: Boolean
+        get() = prefs.getBoolean(KEY_DISCLAIMER_ACCEPTED, false)
+        set(value) = prefs.edit().putBoolean(KEY_DISCLAIMER_ACCEPTED, value).apply()
+
     var gradeAlertEnabled: Boolean
         get() = prefs.getBoolean(KEY_GRADE_ALERT_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_GRADE_ALERT_ENABLED, value).apply()
@@ -165,6 +185,11 @@ class AppPreferences(context: Context) {
         private const val KEY_CUSTOM_DORM_LABEL = "custom_dorm_label"
         private const val KEY_SELECTED_DORM_ROOM_ID = "selected_dorm_room_id"
         private const val KEY_EXAM_REMINDER_ENABLED = "exam_reminder_enabled"
+        private const val KEY_CLASS_REMINDER_ENABLED = "class_reminder_enabled"
+        private const val KEY_CLASS_REMINDER_LEAD_MINUTES = "class_reminder_lead_minutes"
+        private const val KEY_LAST_CLASS_REMINDER_KEY = "last_class_reminder_key"
+        private const val KEY_FLOATING_NOTIFICATION_ENABLED = "floating_notification_enabled"
+        private const val KEY_DISCLAIMER_ACCEPTED = "disclaimer_accepted"
         private const val KEY_GRADE_ALERT_ENABLED = "grade_alert_enabled"
         private const val KEY_GRADE_HIDE_SCORES = "grade_hide_scores"
         private const val KEY_THEME_MODE = "theme_mode"

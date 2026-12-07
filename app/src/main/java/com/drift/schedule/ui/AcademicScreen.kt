@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,10 +63,17 @@ import java.util.UUID
 fun AcademicScreen(
     state: ScheduleUiState,
     viewModel: ScheduleViewModel,
-    bottomContentPadding: Dp
+    bottomContentPadding: Dp,
+    requestedSubTab: Int = 0,
+    subTabNonce: Long = 0L
 ) {
     val palette = LocalGlassPalette.current
-    var subTab by remember { mutableIntStateOf(0) } // 0 = 考试, 1 = 成绩
+    var subTab by remember { mutableIntStateOf(requestedSubTab.coerceIn(0, 1)) } // 0 = 考试, 1 = 成绩
+    LaunchedEffect(subTabNonce) {
+        if (subTabNonce != 0L) {
+            subTab = requestedSubTab.coerceIn(0, 1)
+        }
+    }
     var showAddExamDialog by remember { mutableStateOf(false) }
     var editingExam by remember { mutableStateOf<ExamItem?>(null) }
     var selectedSemesterId by remember { mutableStateOf<String?>(null) } // null = 全部学期

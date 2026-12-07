@@ -117,6 +117,7 @@ import kotlin.math.roundToInt
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.drift.schedule.MainActivity
 import com.drift.schedule.data.CourseEvent
 import com.drift.schedule.data.CourseNotesSnapshot
 import com.drift.schedule.data.NoteScope
@@ -137,6 +138,12 @@ import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 
+data class NavTabRequest(
+    val tab: String,
+    val academicSubTab: Int = 0,
+    val nonce: Long = 0L
+)
+
 private enum class DriftTab(val label: String, val icon: ImageVector) {
     SCHEDULE("课表", IosIcons.Calendar),
     LIFE("生活", IosIcons.Bolt),
@@ -145,12 +152,31 @@ private enum class DriftTab(val label: String, val icon: ImageVector) {
 }
 
 @Composable
-fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
+fun DriftScheduleScreen(
+    viewModel: ScheduleViewModel,
+    navRequest: NavTabRequest? = null
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = LocalGlassPalette.current
     val density = LocalDensity.current
     var currentTab by remember { mutableStateOf(DriftTab.SCHEDULE) }
+    var requestedAcademicSubTab by remember { mutableIntStateOf(0) }
+    var academicSubTabNonce by remember { mutableStateOf(0L) }
     var activeToastMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(navRequest?.nonce) {
+        val req = navRequest ?: return@LaunchedEffect
+        currentTab = when (req.tab) {
+            MainActivity.TAB_LIFE -> DriftTab.LIFE
+            MainActivity.TAB_ACADEMIC -> {
+                requestedAcademicSubTab = req.academicSubTab.coerceIn(0, 1)
+                academicSubTabNonce = req.nonce
+                DriftTab.ACADEMIC
+            }
+            MainActivity.TAB_SETTINGS -> DriftTab.SETTINGS
+            else -> DriftTab.SCHEDULE
+        }
+    }
 
     // Shared backdrop layer for the docked iOS Tab Bar real-time blur
     val tabBackdropLayer = rememberGraphicsLayer()
@@ -162,9 +188,37 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
         if (tabBarHeightPx > 0) tabBarHeightPx.toDp() + 12.dp else navBarBottom + 78.dp
     }
 
-    // Silent foreground startup sync (>20 min cooldown, never blocks local cache)
+            // Silent foreground startup sync (>20 min cooldown, never blocks local cache)
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         viewModel.triggerSilentStartupSyncIfNeeded()
+    }
+
+    if (!state.disclaimerAccepted) {
+        AlertDialog(
+            onDismissRequest = { /* require explicit acknowledgment once */ },
+            title = {
+                Text(
+                    text = "使用声明与免责提示",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp
+                )
+            },
+            text = {
+                Text(
+                    text = "1. 非官方工具：Drift 为学生个人开发的第三方校园辅助工具，与韩山师范学院官方及教务、后勤部门无任何隶属或授权关系。\n\n" +
+                        "2. 数据仅供参考：课表、考试、成绩、水电与校园网数据实时拉取自学校公开接口，可能受网络波动、系统维护或临时调课影响而产生延迟或误差，请务必以学校官方教务系统与通知为准。开发者不对因数据偏差或提醒延迟造成的迟到、漏考、断水断电等后果承担责任。\n\n" +
+                        "3. 本地隐私安全：本应用无第三方账号云库，登录凭证仅加密保存在本机，绝不保存明文密码，亦不上传或收集个人隐私数据。\n\n" +
+                        "继续使用即表示你已阅读并同意上述声明（可随时在「设置 → 关于 Drift」查看完整条款）。",
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.acceptDisclaimer() }) {
+                    Text("我已知晓并同意")
+                }
+            }
+        )
     }
 
     LaunchedEffect(state.snackbarMessage) {
@@ -231,7 +285,9 @@ fun DriftScheduleScreen(viewModel: ScheduleViewModel) {
                         DriftTab.ACADEMIC -> AcademicScreen(
                             state = state,
                             viewModel = viewModel,
-                            bottomContentPadding = bottomBarInsetDp
+                            bottomContentPadding = bottomBarInsetDp,
+                            requestedSubTab = requestedAcademicSubTab,
+                            subTabNonce = academicSubTabNonce
                         )
                         DriftTab.SETTINGS -> SettingsScreen(
                             state = state,
