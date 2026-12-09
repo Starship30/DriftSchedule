@@ -272,9 +272,10 @@ fun DriftScheduleScreen(
                             )
                         }
                     }
-                    if (!state.updateError.isNullOrBlank()) {
+                    val errMsg = state.updateError
+                    if (!errMsg.isNullOrBlank()) {
                         Text(
-                            text = state.updateError,
+                            text = errMsg,
                             fontSize = 12.sp,
                             color = palette.danger
                         )
