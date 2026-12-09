@@ -127,6 +127,7 @@ fun SettingsScreen(
     state: ScheduleUiState,
     viewModel: ScheduleViewModel,
     bottomContentPadding: Dp,
+    openPartnerNonce: Long = 0L,
     onSubPageChanged: (Boolean) -> Unit = {}
 ) {
     val palette = LocalGlassPalette.current
@@ -135,6 +136,12 @@ fun SettingsScreen(
 
     var currentRoute by remember { mutableStateOf(SettingsRoute.ROOT) }
     var showImportSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(openPartnerNonce) {
+        if (openPartnerNonce != 0L) {
+            currentRoute = SettingsRoute.PARTNER
+        }
+    }
 
     LaunchedEffect(currentRoute) {
         onSubPageChanged(currentRoute != SettingsRoute.ROOT)
@@ -618,8 +625,8 @@ private fun SettingsRootPage(
             IosInsetDivider()
             IosSettingsBadgeRow(
                 icon = IosIcons.People,
-                badgeColor = Color(0xFFFF2D55),
-                title = "双人课表",
+                badgeColor = Color(0xFF30B0C7),
+                title = "搭子课表",
                 value = partnerValue,
                 onClick = { onNavigate(SettingsRoute.PARTNER) }
             )
@@ -1664,7 +1671,7 @@ private fun PartnerSettingsContent(
             IosPillTextField(
                 value = serverUrlInput,
                 onValueChange = { serverUrlInput = it },
-                placeholder = "https://your-worker.workers.dev",
+                placeholder = "https://starbase401.top/api/drift/sync",
                 singleLine = true
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -1679,6 +1686,29 @@ private fun PartnerSettingsContent(
         if (state.hasPartnerSchedule) {
             Spacer(modifier = Modifier.height(10.dp))
             HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
+            Spacer(modifier = Modifier.height(10.dp))
+            var nickInput by remember(state.partnerNickname) { mutableStateOf(state.partnerNickname) }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(text = "搭子简称", fontSize = 13.sp, color = palette.textSecondary)
+                Box(modifier = Modifier.weight(1f)) {
+                    IosPillTextField(
+                        value = nickInput,
+                        onValueChange = { nickInput = it.take(4) },
+                        placeholder = "如 宇 / 搭",
+                        singleLine = true
+                    )
+                }
+                TextButton(
+                    onClick = { viewModel.setPartnerNickname(nickInput) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text("保存", fontSize = 13.sp)
+                }
+            }
             Spacer(modifier = Modifier.height(10.dp))
             WidgetSourceToggleRow(
                 label = "2×2 极简小组件",
@@ -2874,8 +2904,9 @@ private fun WidgetSourceToggleRow(
                 .padding(2.dp)
         ) {
             listOf(
-                ScheduleRepository.SOURCE_SELF to "我的",
-                ScheduleRepository.SOURCE_PARTNER to "TA 的"
+                ScheduleRepository.SOURCE_FLIP to "双人翻面",
+                ScheduleRepository.SOURCE_SELF to "仅自己",
+                ScheduleRepository.SOURCE_PARTNER to "仅搭子"
             ).forEach { (sourceKey, title) ->
                 val active = currentSource == sourceKey
                 Box(

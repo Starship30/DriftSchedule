@@ -8,6 +8,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.glance.ColorFilter
@@ -77,6 +78,7 @@ internal object IosWidgetColors {
 internal object WidgetDayStateKeys {
     val DAY_OFFSET = intPreferencesKey("day_offset")
     val SCHEDULE_SOURCE = stringPreferencesKey("schedule_source")
+    val SHOWING_PARTNER = booleanPreferencesKey("showing_partner")
     val PARAM_DELTA = ActionParameters.Key<Int>("delta")
 }
 
@@ -105,14 +107,21 @@ class DriftScheduleWidget : GlanceAppWidget() {
         val selfCached = repo.loadSchedule(ScheduleRepository.SOURCE_SELF)
         val partnerCached = if (repo.hasPartnerSchedule()) repo.loadSchedule(ScheduleRepository.SOURCE_PARTNER) else null
         val notes = CourseNoteRepository(context).loadAll()
-        val liquidGlassEnabled = AppPreferences(context).liquidGlassEnabled
+        val appPrefs = AppPreferences(context)
+        val liquidGlassEnabled = appPrefs.liquidGlassEnabled
+        val partnerInitial = appPrefs.partnerNickname.trim().take(1).ifBlank { "搭" }
         val now = LocalDateTime.now()
 
         provideContent {
             val prefs = currentState<Preferences>()
             val dayOffset = prefs[WidgetDayStateKeys.DAY_OFFSET] ?: 0
             val source = prefs[WidgetDayStateKeys.SCHEDULE_SOURCE] ?: ScheduleRepository.SOURCE_SELF
-            val isPartner = source == ScheduleRepository.SOURCE_PARTNER && partnerCached != null
+            val canFlip = source == ScheduleRepository.SOURCE_FLIP && partnerCached != null
+            val isPartner = if (canFlip) {
+                prefs[WidgetDayStateKeys.SHOWING_PARTNER] ?: false
+            } else {
+                source == ScheduleRepository.SOURCE_PARTNER && partnerCached != null
+            }
             val activeCached = if (isPartner) partnerCached!! else selfCached
             DriftWidget4x2Content(
                 cached = activeCached,
@@ -120,6 +129,8 @@ class DriftScheduleWidget : GlanceAppWidget() {
                 now = now,
                 dayOffset = dayOffset,
                 isPartner = isPartner,
+                canFlip = canFlip,
+                partnerInitial = partnerInitial,
                 liquidGlassEnabled = liquidGlassEnabled
             )
         }
@@ -168,6 +179,23 @@ class ResetDay4x2Action : ActionCallback {
     }
 }
 
+/** In-place partner flip on desktop widget: preserves `DAY_OFFSET` without opening the app. */
+class TogglePartner4x2Action : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+            prefs.toMutablePreferences().apply {
+                val cur = this[WidgetDayStateKeys.SHOWING_PARTNER] ?: false
+                this[WidgetDayStateKeys.SHOWING_PARTNER] = !cur
+            }
+        }
+        DriftScheduleWidget().update(context, glanceId)
+    }
+}
+
 @Composable
 private fun DriftWidget4x2Content(
     cached: CachedSchedule,
@@ -175,6 +203,8 @@ private fun DriftWidget4x2Content(
     now: LocalDateTime,
     dayOffset: Int,
     isPartner: Boolean,
+    canFlip: Boolean,
+    partnerInitial: String,
     liquidGlassEnabled: Boolean
 ) {
     val context = LocalContext.current
@@ -318,6 +348,29 @@ private fun DriftWidget4x2Content(
                     ),
                     maxLines = 1
                 )
+
+                if (canFlip) {
+                    Spacer(modifier = GlanceModifier.width(4.dp))
+                    val badgeBg = if (isPartner) androidx.glance.unit.ColorProvider(Color(0xFF30B0C7)) else androidx.glance.unit.ColorProvider(Color(0xFF007AFF))
+                    Box(
+                        modifier = GlanceModifier
+                            .size(20.dp)
+                            .cornerRadius(10.dp)
+                            .background(badgeBg)
+                            .clickable(actionRunCallback<TogglePartner4x2Action>()),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isPartner) partnerInitial else "我",
+                            style = TextStyle(
+                                color = androidx.glance.unit.ColorProvider(Color.White),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                }
 
                 Spacer(modifier = GlanceModifier.width(5.dp))
 

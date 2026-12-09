@@ -174,7 +174,12 @@ class UtilitySyncClient(
     suspend fun fetchPayRooms(buildingId: String, floor: String): Result<List<Pair<String, String>>> = withContext(Dispatchers.IO) {
         runCatching {
             val (scaToken, useWebVpn) = ensureZhnySession()
-            val body = JSONObject().put("b_area", "").put("building_id", buildingId).put("floor", floor).toString()
+            val body = JSONObject()
+                .put("b_area", "")
+                .put("building_id", buildingId)
+                .put("floor", floor)
+                .put("isHaveAir", true)
+                .toString()
             val raw = postZhnyJson("/cpp/roomTransferApply/getAllRoomInfoByBuildingIdAndBAreaAndFloor", body, scaToken, useWebVpn)
             val json = JSONObject(raw)
             if (json.optInt("errcode", 0) != 1) throw IllegalStateException(json.optString("errmsg", "获取宿舍失败"))
@@ -299,7 +304,7 @@ class UtilitySyncClient(
             val unit = if (isWater) "吨" else "度"
             val shortLabel = when {
                 isWater -> "生活用水"
-                category.contains("空调") || eqptName.contains("空调") -> "空调电费"
+                category.contains("空调") || eqptName.contains("空调") || eqptName.contains("末端") || category.contains("冷") -> "空调电费"
                 category.contains("照明") || category.contains("插座") -> "照明插座"
                 category.isNotBlank() -> category.take(4)
                 else -> "宿舍用电"

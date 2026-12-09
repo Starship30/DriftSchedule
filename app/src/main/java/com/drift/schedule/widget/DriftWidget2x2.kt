@@ -14,12 +14,15 @@ import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.LocalSize
+import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
-import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.action.ActionParameters
+import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.appwidget.appWidgetBackground
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
@@ -75,22 +78,47 @@ class DriftWidget2x2 : GlanceAppWidget() {
         val repo = ScheduleRepository(context)
         val selfCached = repo.loadSchedule(ScheduleRepository.SOURCE_SELF)
         val partnerCached = if (repo.hasPartnerSchedule()) repo.loadSchedule(ScheduleRepository.SOURCE_PARTNER) else null
-        val liquidGlassEnabled = AppPreferences(context).liquidGlassEnabled
+        val appPrefs = AppPreferences(context)
+        val liquidGlassEnabled = appPrefs.liquidGlassEnabled
+        val partnerInitial = appPrefs.partnerNickname.trim().take(1).ifBlank { "搭" }
         val now = LocalDateTime.now()
 
         provideContent {
             val prefs = currentState<Preferences>()
             val source = prefs[WidgetDayStateKeys.SCHEDULE_SOURCE] ?: ScheduleRepository.SOURCE_SELF
-            val isPartner = source == ScheduleRepository.SOURCE_PARTNER && partnerCached != null
+            val canFlip = source == ScheduleRepository.SOURCE_FLIP && partnerCached != null
+            val isPartner = if (canFlip) {
+                prefs[WidgetDayStateKeys.SHOWING_PARTNER] ?: false
+            } else {
+                source == ScheduleRepository.SOURCE_PARTNER && partnerCached != null
+            }
             val activeCached = if (isPartner) partnerCached!! else selfCached
             val view = computeWidgetView(activeCached.schedule, now)
             DriftWidget2x2Content(
                 view = view,
                 now = now,
                 isPartner = isPartner,
+                canFlip = canFlip,
+                partnerInitial = partnerInitial,
                 liquidGlassEnabled = liquidGlassEnabled
             )
         }
+    }
+}
+
+class TogglePartner2x2Action : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+            prefs.toMutablePreferences().apply {
+                val cur = this[WidgetDayStateKeys.SHOWING_PARTNER] ?: false
+                this[WidgetDayStateKeys.SHOWING_PARTNER] = !cur
+            }
+        }
+        DriftWidget2x2().update(context, glanceId)
     }
 }
 
@@ -110,6 +138,8 @@ private fun DriftWidget2x2Content(
     view: WidgetDayView,
     now: LocalDateTime,
     isPartner: Boolean,
+    canFlip: Boolean,
+    partnerInitial: String,
     liquidGlassEnabled: Boolean
 ) {
     val context = LocalContext.current
@@ -189,6 +219,29 @@ private fun DriftWidget2x2Content(
                         ),
                         maxLines = 1
                     )
+                }
+
+                if (canFlip) {
+                    val badgeBg = if (isPartner) androidx.glance.unit.ColorProvider(androidx.compose.ui.graphics.Color(0xFF30B0C7)) else androidx.glance.unit.ColorProvider(androidx.compose.ui.graphics.Color(0xFF007AFF))
+                    Box(
+                        modifier = GlanceModifier
+                            .size(20.dp)
+                            .cornerRadius(10.dp)
+                            .background(badgeBg)
+                            .clickable(actionRunCallback<TogglePartner2x2Action>()),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isPartner) partnerInitial else "我",
+                            style = TextStyle(
+                                color = androidx.glance.unit.ColorProvider(androidx.compose.ui.graphics.Color.White),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                    Spacer(modifier = GlanceModifier.width(4.dp))
                 }
 
                 Box(

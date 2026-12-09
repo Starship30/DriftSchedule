@@ -84,14 +84,21 @@ class DriftWidget4x4 : GlanceAppWidget() {
         val selfCached = repo.loadSchedule(ScheduleRepository.SOURCE_SELF)
         val partnerCached = if (repo.hasPartnerSchedule()) repo.loadSchedule(ScheduleRepository.SOURCE_PARTNER) else null
         val notes = CourseNoteRepository(context).loadAll()
-        val liquidGlassEnabled = AppPreferences(context).liquidGlassEnabled
+        val appPrefs = AppPreferences(context)
+        val liquidGlassEnabled = appPrefs.liquidGlassEnabled
+        val partnerInitial = appPrefs.partnerNickname.trim().take(1).ifBlank { "搭" }
         val now = LocalDateTime.now()
 
         provideContent {
             val prefs = currentState<Preferences>()
             val dayOffset = prefs[WidgetDayStateKeys.DAY_OFFSET] ?: 0
             val source = prefs[WidgetDayStateKeys.SCHEDULE_SOURCE] ?: ScheduleRepository.SOURCE_SELF
-            val isPartner = source == ScheduleRepository.SOURCE_PARTNER && partnerCached != null
+            val canFlip = source == ScheduleRepository.SOURCE_FLIP && partnerCached != null
+            val isPartner = if (canFlip) {
+                prefs[WidgetDayStateKeys.SHOWING_PARTNER] ?: false
+            } else {
+                source == ScheduleRepository.SOURCE_PARTNER && partnerCached != null
+            }
             val activeSchedule = if (isPartner) partnerCached!!.schedule else selfCached.schedule
             DriftWidget4x4Content(
                 schedule = activeSchedule,
@@ -99,6 +106,8 @@ class DriftWidget4x4 : GlanceAppWidget() {
                 now = now,
                 dayOffset = dayOffset,
                 isPartner = isPartner,
+                canFlip = canFlip,
+                partnerInitial = partnerInitial,
                 liquidGlassEnabled = liquidGlassEnabled
             )
         }
@@ -137,6 +146,22 @@ class ResetDay4x4Action : ActionCallback {
     }
 }
 
+class TogglePartner4x4Action : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+            prefs.toMutablePreferences().apply {
+                val cur = this[WidgetDayStateKeys.SHOWING_PARTNER] ?: false
+                this[WidgetDayStateKeys.SHOWING_PARTNER] = !cur
+            }
+        }
+        DriftWidget4x4().update(context, glanceId)
+    }
+}
+
 class DriftWidget4x4Receiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = DriftWidget4x4()
 
@@ -155,6 +180,8 @@ private fun DriftWidget4x4Content(
     now: LocalDateTime,
     dayOffset: Int,
     isPartner: Boolean,
+    canFlip: Boolean,
+    partnerInitial: String,
     liquidGlassEnabled: Boolean
 ) {
     val context = LocalContext.current
@@ -300,6 +327,29 @@ private fun DriftWidget4x4Content(
                     ),
                     maxLines = 1
                 )
+
+                if (canFlip) {
+                    Spacer(modifier = GlanceModifier.width(4.dp))
+                    val badgeBg = if (isPartner) androidx.glance.unit.ColorProvider(androidx.compose.ui.graphics.Color(0xFF30B0C7)) else androidx.glance.unit.ColorProvider(androidx.compose.ui.graphics.Color(0xFF007AFF))
+                    Box(
+                        modifier = GlanceModifier
+                            .size(20.dp)
+                            .cornerRadius(10.dp)
+                            .background(badgeBg)
+                            .clickable(actionRunCallback<TogglePartner4x4Action>()),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isPartner) partnerInitial else "我",
+                            style = TextStyle(
+                                color = androidx.glance.unit.ColorProvider(androidx.compose.ui.graphics.Color.White),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                }
 
                 Spacer(modifier = GlanceModifier.width(5.dp))
 

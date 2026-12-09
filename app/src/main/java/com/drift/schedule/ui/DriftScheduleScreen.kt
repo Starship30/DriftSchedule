@@ -65,6 +65,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -186,6 +188,7 @@ fun DriftScheduleScreen(
     val density = LocalDensity.current
     var currentTab by remember { mutableStateOf(DriftTab.SCHEDULE) }
     var isSettingsInSubPage by remember { mutableStateOf(false) }
+    var settingsOpenPartnerNonce by remember { mutableStateOf(0L) }
     var requestedAcademicSubTab by remember { mutableIntStateOf(0) }
     var academicSubTabNonce by remember { mutableStateOf(0L) }
     var activeToastMessage by remember { mutableStateOf<String?>(null) }
@@ -407,7 +410,11 @@ fun DriftScheduleScreen(
                             state = state,
                             viewModel = viewModel,
                             bottomContentPadding = bottomBarInsetDp,
-                            onOpenAccountSettings = { currentTab = DriftTab.SETTINGS }
+                            onOpenAccountSettings = { currentTab = DriftTab.SETTINGS },
+                            onOpenPartnerSettings = {
+                                settingsOpenPartnerNonce = System.nanoTime()
+                                currentTab = DriftTab.SETTINGS
+                            }
                         )
                         DriftTab.LIFE -> LifeScreen(
                             state = state,
@@ -425,6 +432,7 @@ fun DriftScheduleScreen(
                             state = state,
                             viewModel = viewModel,
                             bottomContentPadding = bottomBarInsetDp,
+                            openPartnerNonce = settingsOpenPartnerNonce,
                             onSubPageChanged = { isSettingsInSubPage = it }
                         )
                     }
@@ -773,7 +781,8 @@ private fun ScheduleMainPage(
     state: ScheduleUiState,
     viewModel: ScheduleViewModel,
     bottomContentPadding: Dp,
-    onOpenAccountSettings: () -> Unit
+    onOpenAccountSettings: () -> Unit,
+    onOpenPartnerSettings: () -> Unit = onOpenAccountSettings
 ) {
     val palette = LocalGlassPalette.current
     val context = LocalContext.current
@@ -788,12 +797,20 @@ private fun ScheduleMainPage(
     var pendingDragMove by remember { mutableStateOf<PendingDragReschedule?>(null) }
     var isDraggingCourse by remember { mutableStateOf(false) }
     var showWeekJumpDialog by remember { mutableStateOf(false) }
+    var showPartnerMenu by remember { mutableStateOf(false) }
+    var isPeekingPartner by remember { mutableStateOf(false) }
 
     val now = remember(state.selectedDate, state.cached) { LocalDateTime.now() }
     val today = now.toLocalDate()
-    val schedule = state.cached.schedule
-    val currentActualWeek = schedule.weekNumberAt(today)
-    val selectedWeek = schedule.weekNumberAt(state.selectedDate).coerceIn(1, 30)
+    val ownSchedule = state.cached.schedule
+    val partnerSchedule = state.partnerSchedule
+    val partnerInitial = state.partnerNickname.trim().take(1).ifBlank { "搭" }
+    val partnerTeal = if (palette.isDark) Color(0xFF40C8E0) else Color(0xFF30B0C7)
+    val showingPartnerFull = partnerSchedule != null && (isPeekingPartner || state.scheduleViewMode == "partner")
+    val overlayPartner = partnerSchedule != null && !isPeekingPartner && state.scheduleViewMode == "overlay"
+    val schedule = if (showingPartnerFull) partnerSchedule!! else ownSchedule
+    val currentActualWeek = ownSchedule.weekNumberAt(today)
+    val selectedWeek = ownSchedule.weekNumberAt(state.selectedDate).coerceIn(1, 30)
     val selectedDayIndex = state.selectedDate.dayOfWeek.value - 1 // 0..6
 
     // HorizontalPager for seamless 1:1 finger-tracking week swiping (weeks 1..30)
@@ -913,11 +930,131 @@ private fun ScheduleMainPage(
                                 onClick = { viewModel.syncNow() }
                             )
                         }
-                        IosCircleIconButton(
-                            icon = IosIcons.Person,
-                            contentDescription = "账户与设置",
-                            onClick = onOpenAccountSettings
-                        )
+                        // Right-most circular button: zero extra buttons, reuses Person slot for partner mode + hold-to-peek
+                        Box {
+                            val circleBg = if (palette.isDark) Color(0x26FFFFFF) else Color(0x12000000)
+                            val showPartnerAvatar = state.hasPartnerSchedule && (isPeekingPartner || state.scheduleViewMode != "self")
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .pointerInput(state.hasPartnerSchedule) {
+                                        detectTapGestures(
+                                            onPress = {
+                                                var peekTriggered = false
+                                                val peekJob = if (state.hasPartnerSchedule) {
+                                                    coroutineScope.launch {
+                                                        delay(280L)
+                                                        peekTriggered = true
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        isPeekingPartner = true
+                                                    }
+                                                } else null
+                                                val released = tryAwaitRelease()
+                                                peekJob?.cancel()
+                                                if (peekTriggered) {
+                                                    isPeekingPartner = false
+                                                } else if (released) {
+                                                    showPartnerMenu = true
+                                                }
+                                            }
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(if (showPartnerAvatar) partnerTeal else circleBg),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (showPartnerAvatar) {
+                                        Text(
+                                            text = partnerInitial,
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = IosIcons.Person,
+                                            contentDescription = "搭子对照与账户",
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                if (state.hasPartnerSchedule && !showPartnerAvatar) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(end = 6.dp, bottom = 6.dp)
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(partnerTeal)
+                                            .border(1.5.dp, headerSurface, CircleShape)
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showPartnerMenu,
+                                onDismissRequest = { showPartnerMenu = false },
+                                containerColor = palette.solidCard
+                            ) {
+                                if (state.hasPartnerSchedule) {
+                                    listOf(
+                                        "self" to "仅看自己",
+                                        "overlay" to "双人叠加",
+                                        "partner" to "仅看对方（${state.partnerNickname}）"
+                                    ).forEach { (modeKey, label) ->
+                                        val selected = state.scheduleViewMode == modeKey
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = if (selected) "✓  $label" else label,
+                                                    color = if (selected) palette.accent else palette.textPrimary,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    fontSize = 14.sp
+                                                )
+                                            },
+                                            onClick = {
+                                                showPartnerMenu = false
+                                                viewModel.setScheduleViewMode(modeKey)
+                                            }
+                                        )
+                                    }
+                                    HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "搭子课表绑定与同步设置",
+                                            color = palette.textPrimary,
+                                            fontSize = 14.sp
+                                        )
+                                    },
+                                    onClick = {
+                                        showPartnerMenu = false
+                                        onOpenPartnerSettings()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "账号与全部设置",
+                                            color = palette.textSecondary,
+                                            fontSize = 14.sp
+                                        )
+                                    },
+                                    onClick = {
+                                        showPartnerMenu = false
+                                        onOpenAccountSettings()
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1123,6 +1260,9 @@ private fun ScheduleMainPage(
                 }
             } else {
                 val targetDayCourses = remember(schedule, state.selectedDate) { schedule.eventsOn(state.selectedDate) }
+                val partnerDayCourses = remember(partnerSchedule, state.selectedDate, overlayPartner) {
+                    if (overlayPartner && partnerSchedule != null) partnerSchedule.eventsOn(state.selectedDate) else emptyList()
+                }
                 val targetNextDay = state.selectedDate.plusDays(1)
                 val targetNextDayCourses = remember(schedule, targetNextDay) { schedule.eventsOn(targetNextDay) }
                 val isViewingToday = state.selectedDate == today
@@ -1196,7 +1336,21 @@ private fun ScheduleMainPage(
                             items = targetDayCourses,
                             key = { "${it.rule.stableCourseKey}_${it.startSection}_${it.endSection}_${it.rule.overrideId ?: ""}" }
                         ) { event ->
-                            val note = state.notes.resolveFor(event)
+                            val note = if (showingPartnerFull) null else state.notes.resolveFor(event)
+                            val partnerOverlayHint = remember(event, partnerDayCourses, partnerInitial) {
+                                if (partnerDayCourses.isEmpty()) return@remember null
+                                val overlapping = partnerDayCourses.firstOrNull { p ->
+                                    p.start.isBefore(event.end) && p.end.isAfter(event.start)
+                                } ?: return@remember null
+                                if (overlapping.title.trim().equals(event.title.trim(), ignoreCase = true)) {
+                                    "共同"
+                                } else {
+                                    val detail = overlapping.room.ifBlank {
+                                        "${overlapping.timeRangeLabel().substringAfter("-")}下课"
+                                    }
+                                    "$partnerInitial · $detail"
+                                }
+                            }
                             IosCourseCard(
                                 event = event,
                                 note = note,
@@ -1206,10 +1360,13 @@ private fun ScheduleMainPage(
                                 now = now,
                                 liquidGlassEnabled = state.liquidGlassEnabled,
                                 hasWallpaper = mainBgBitmap != null,
-                                onClick = { editingNoteEvent = event },
+                                partnerOverlayHint = partnerOverlayHint,
+                                onClick = { if (!showingPartnerFull) editingNoteEvent = event },
                                 onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    longPressedEvent = event
+                                    if (!showingPartnerFull) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        longPressedEvent = event
+                                    }
                                 }
                             )
                         }
@@ -1726,6 +1883,7 @@ private fun IosCourseCard(
     now: LocalDateTime,
     liquidGlassEnabled: Boolean,
     hasWallpaper: Boolean = false,
+    partnerOverlayHint: String? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -1812,13 +1970,30 @@ private fun IosCourseCard(
                         append(event.teacher)
                     }
                 }
-                Text(
-                    text = metaText,
-                    color = palette.textSecondary,
-                    fontSize = 12.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = metaText,
+                        color = palette.textSecondary,
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!partnerOverlayHint.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = partnerOverlayHint,
+                            color = palette.textTertiary.copy(alpha = 0.85f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
 
                 if (note != null) {
                     Spacer(modifier = Modifier.height(6.dp))
@@ -2120,7 +2295,7 @@ private fun WeekGridScheduleCard(
     val maxSection = remember(dayEvents) {
         maxOf(11, dayEvents.flatten().maxOfOrNull { it.endSection } ?: 11).coerceAtMost(12)
     }
-    val leftAxisWidth = 30.dp
+    val leftAxisWidth = 36.dp
     val leftAxisWidthPx = with(density) { leftAxisWidth.toPx() }
 
     // Drag-to-reschedule state
@@ -2230,27 +2405,36 @@ private fun WeekGridScheduleCard(
                             Text(
                                 text = p.toString(),
                                 color = palette.textPrimary,
-                                fontSize = if (isTight) 9.5.sp else 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                lineHeight = 10.sp
+                                style = TextStyle(
+                                    fontSize = if (isTight) 9.sp else 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = if (isTight) 9.5.sp else 11.sp,
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                )
                             )
                             if (pt != null && pt.startMinutes >= 0) {
                                 Text(
                                     text = formatMinutes(pt.startMinutes),
-                                    color = palette.textTertiary,
-                                    fontSize = 7.sp,
-                                    lineHeight = 8.sp,
-                                    maxLines = 1
-                                )
-                                if (!isTight) {
-                                    Text(
-                                        text = formatMinutes(pt.endMinutes),
-                                        color = palette.textTertiary.copy(alpha = 0.72f),
+                                    color = palette.textSecondary,
+                                    style = TextStyle(
                                         fontSize = 7.sp,
                                         lineHeight = 8.sp,
-                                        maxLines = 1
-                                    )
-                                }
+                                        fontFeatureSettings = "tnum",
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                    ),
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = formatMinutes(pt.endMinutes),
+                                    color = palette.textTertiary,
+                                    style = TextStyle(
+                                        fontSize = 7.sp,
+                                        lineHeight = 8.sp,
+                                        fontFeatureSettings = "tnum",
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                    ),
+                                    maxLines = 1
+                                )
                             }
                         }
                     }

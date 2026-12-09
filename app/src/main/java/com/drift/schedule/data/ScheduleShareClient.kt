@@ -15,9 +15,8 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
-// Default Cloudflare Worker relay base URL (leave blank to default to offline Gzip token,
-// or set to your deployed Worker HTTPS URL; also customizable in Settings -> Advanced).
-const val SHARE_API_BASE_URL = ""
+// Default Drift partner sync server base URL (resolves /sync/:id and /share/:code).
+const val SHARE_API_BASE_URL = "https://starbase401.top/api/drift"
 
 sealed class ShareCodeResult {
     data class ShortCode(val code: String, val expiresInSeconds: Int) : ShareCodeResult()
@@ -73,10 +72,32 @@ object ScheduleShareClient {
         return input.trim().startsWith(OFFLINE_PREFIX)
     }
 
+    private fun resolveBaseUrl(configuredBaseUrl: String): String {
+        val raw = configuredBaseUrl.trim().ifBlank { SHARE_API_BASE_URL }.trimEnd('/')
+        return if (raw.endsWith("/sync")) raw.removeSuffix("/sync").trimEnd('/') else raw
+    }
+
+    /**
+     * Privacy isolation: strips any local `scheduleOverrides` / custom events before uploading
+     * or encoding a share token so private custom events never leave the device.
+     */
+    fun stripPrivateCustomEvents(rawJson: String): String {
+        return runCatching {
+            val root = JSONObject(rawJson)
+            root.remove("scheduleOverrides")
+            val ov = root.opt("overrides")
+            if (ov is org.json.JSONArray) {
+                root.remove("overrides")
+            }
+            root.toString()
+        }.getOrElse { rawJson }
+    }
+
     fun encodeLocalToken(rawJson: String): String {
+        val safeJson = stripPrivateCustomEvents(rawJson)
         val baos = ByteArrayOutputStream()
         GZIPOutputStream(baos).use { gz ->
-            gz.write(rawJson.toByteArray(Charsets.UTF_8))
+            gz.write(safeJson.toByteArray(Charsets.UTF_8))
         }
         val b64 = Base64.getUrlEncoder().withoutPadding().encodeToString(baos.toByteArray())
         return "$OFFLINE_PREFIX$b64"
@@ -98,17 +119,18 @@ object ScheduleShareClient {
      */
     suspend fun createShareCode(rawJson: String, configuredBaseUrl: String): ShareCodeResult =
         withContext(Dispatchers.IO) {
-            val baseUrl = configuredBaseUrl.trim().ifBlank { SHARE_API_BASE_URL }.trimEnd('/')
+            val safeJson = stripPrivateCustomEvents(rawJson)
+            val baseUrl = resolveBaseUrl(configuredBaseUrl)
             if (!baseUrl.startsWith("https://")) {
                 return@withContext ShareCodeResult.OfflineToken(
-                    token = encodeLocalToken(rawJson),
+                    token = encodeLocalToken(safeJson),
                     reason = "未配置中转服务器，已生成纯本地离线压缩口令。"
                 )
             }
-            val bytes = rawJson.toByteArray(Charsets.UTF_8)
+            val bytes = safeJson.toByteArray(Charsets.UTF_8)
             if (bytes.size > MAX_UPLOAD_BYTES) {
                 return@withContext ShareCodeResult.OfflineToken(
-                    token = encodeLocalToken(rawJson),
+                    token = encodeLocalToken(safeJson),
                     reason = "课表超过 200KB 中转限制，已降级为本地压缩口令。"
                 )
             }
@@ -116,7 +138,7 @@ object ScheduleShareClient {
             try {
                 val req = Request.Builder()
                     .url("$baseUrl/share")
-                    .post(rawJson.toRequestBody(JSON_MEDIA_TYPE))
+                    .post(safeJson.toRequestBody(JSON_MEDIA_TYPE))
                     .build()
                 client.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
@@ -144,7 +166,7 @@ object ScheduleShareClient {
             runCatching {
                 val cleanCode = code.trim().uppercase()
                 require(isShortCode(cleanCode)) { "请输入有效的 6 位大写字母/数字邀请码" }
-                val baseUrl = configuredBaseUrl.trim().ifBlank { SHARE_API_BASE_URL }.trimEnd('/')
+                val baseUrl = resolveBaseUrl(configuredBaseUrl)
                 require(baseUrl.startsWith("https://")) {
                     "请先在下方「高级：中转服务器地址」填入 Cloudflare Worker 的 HTTPS 域名"
                 }
@@ -180,17 +202,18 @@ object ScheduleShareClient {
             val cleanId = syncId.trim().uppercase()
             require(isSyncId(cleanId)) { "无效的 8 位同步码" }
             require(writeToken.length >= 16) { "无效的写入密钥" }
-            val baseUrl = configuredBaseUrl.trim().ifBlank { SHARE_API_BASE_URL }.trimEnd('/')
+            val baseUrl = resolveBaseUrl(configuredBaseUrl)
             require(baseUrl.startsWith("https://")) {
-                "请先在「高级：中转服务器」填入 Cloudflare Worker 的 HTTPS 域名"
+                "请先在「高级：中转服务器」填入同步服务器 HTTPS 域名"
             }
-            val bytes = rawJson.toByteArray(Charsets.UTF_8)
+            val safeJson = stripPrivateCustomEvents(rawJson)
+            val bytes = safeJson.toByteArray(Charsets.UTF_8)
             require(bytes.size in 1..MAX_UPLOAD_BYTES) { "课表体积超出 200KB 上限" }
 
             val req = Request.Builder()
                 .url("$baseUrl/sync/$cleanId")
                 .header("X-Write-Token", writeToken)
-                .put(rawJson.toRequestBody(JSON_MEDIA_TYPE))
+                .put(safeJson.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
@@ -215,7 +238,7 @@ object ScheduleShareClient {
         if (!isSyncId(cleanId)) {
             return@withContext PartnerSyncFetchResult.Error("无效的 8 位同步码")
         }
-        val baseUrl = configuredBaseUrl.trim().ifBlank { SHARE_API_BASE_URL }.trimEnd('/')
+        val baseUrl = resolveBaseUrl(configuredBaseUrl)
         if (!baseUrl.startsWith("https://")) {
             return@withContext PartnerSyncFetchResult.Error("请先在「高级：中转服务器」填入 Cloudflare Worker 的 HTTPS 域名")
         }
@@ -258,7 +281,7 @@ object ScheduleShareClient {
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanId = syncId.trim().uppercase()
-            val baseUrl = configuredBaseUrl.trim().ifBlank { SHARE_API_BASE_URL }.trimEnd('/')
+            val baseUrl = resolveBaseUrl(configuredBaseUrl)
             if (!isSyncId(cleanId) || writeToken.length < 16 || !baseUrl.startsWith("https://")) {
                 return@runCatching
             }

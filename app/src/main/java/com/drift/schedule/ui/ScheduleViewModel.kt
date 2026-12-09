@@ -25,6 +25,7 @@ import com.drift.schedule.data.ExamSnapshot
 import com.drift.schedule.data.GradeRepository
 import com.drift.schedule.data.GradeSnapshot
 import com.drift.schedule.data.NoteScope
+import com.drift.schedule.data.ParsedSchedule
 import com.drift.schedule.data.PartnerSyncFetchResult
 import com.drift.schedule.data.ScheduleOverride
 import com.drift.schedule.data.ScheduleOverrideRepository
@@ -98,6 +99,9 @@ data class ScheduleUiState(
     val courseColorTheme: CourseColorTheme = CourseColorTheme.CLASSIC,
     val isWeekGridView: Boolean = false,
     val hasPartnerSchedule: Boolean = false,
+    val partnerSchedule: ParsedSchedule? = null,
+    val partnerNickname: String = "搭",
+    val scheduleViewMode: String = "self", // "self" | "overlay" | "partner"
     val widget2x2Source: String = ScheduleRepository.SOURCE_SELF,
     val widget4x2Source: String = ScheduleRepository.SOURCE_SELF,
     val widget4x4Source: String = ScheduleRepository.SOURCE_SELF,
@@ -176,6 +180,9 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             ongoingStatusNotificationEnabled = appPreferences.ongoingStatusNotificationEnabled,
             courseColorTheme = CourseColorTheme.fromKey(appPreferences.courseColorThemeKey),
             hasPartnerSchedule = repository.hasPartnerSchedule(),
+            partnerSchedule = repository.loadPartnerScheduleOrNull(),
+            partnerNickname = appPreferences.partnerNickname,
+            scheduleViewMode = if (repository.hasPartnerSchedule()) appPreferences.scheduleViewMode else "self",
             hasCustomWidgetBg = WidgetBackgroundStore.hasCustomBackground(application),
             widgetBgDimAlpha = appPreferences.widgetBgDimAlpha,
             accountAvatarVersion = File(application.filesDir, ACCOUNT_AVATAR_FILE).takeIf { it.exists() }?.lastModified() ?: 0L,
@@ -617,12 +624,13 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             )) {
                 is PartnerSyncFetchResult.Updated -> {
                     val saved = withContext(Dispatchers.IO) { repository.savePartnerJson(res.rawJson) }
-                    if (saved.isSuccess) {
+                    saved.onSuccess { cachedPartner ->
                         appPreferences.partnerUpdatedAt = res.updatedAt
                         appPreferences.partnerShareStopped = false
                         _uiState.update {
                             it.copy(
                                 hasPartnerSchedule = true,
+                                partnerSchedule = cachedPartner.schedule,
                                 partnerShareStopped = false
                             )
                         }
@@ -673,9 +681,10 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                                 it.copy(
                                     isSharingBusy = false,
                                     hasPartnerSchedule = true,
+                                    partnerSchedule = saved.schedule,
                                     partnerSyncId = cleanId,
                                     partnerShareStopped = false,
-                                    snackbarMessage = "已订阅 TA 的课表（${saved.schedule.courses.size} 组课程），后续将自动同步。"
+                                    snackbarMessage = "已绑定搭子课表（${saved.schedule.courses.size} 组课程），后续将自动同步。"
                                 )
                             }
                             WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
@@ -723,9 +732,10 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                         it.copy(
                             isSharingBusy = false,
                             hasPartnerSchedule = true,
+                            partnerSchedule = saved.schedule,
                             partnerSyncId = "",
                             partnerShareStopped = false,
-                            snackbarMessage = "已导入 TA 的课表（${saved.schedule.courses.size} 组课程），可在小组件绑定中切换。"
+                            snackbarMessage = "已导入搭子课表（${saved.schedule.courses.size} 组课程），可在课表顶栏或小组件中切换。"
                         )
                     }
                     WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
@@ -761,7 +771,8 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                 _uiState.update {
                     it.copy(
                         hasPartnerSchedule = true,
-                        snackbarMessage = "已导入 TA 的课表（${saved.schedule.courses.size} 组课程），现可在小组件绑定中切换。"
+                        partnerSchedule = saved.schedule,
+                        snackbarMessage = "已导入搭子课表（${saved.schedule.courses.size} 组课程）。"
                     )
                 }
                 WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
@@ -791,18 +802,21 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             withContext(Dispatchers.IO) { repository.clearPartnerSchedule() }
             appPreferences.clearPartnerSubscription()
+            appPreferences.scheduleViewMode = "self"
             WidgetRefreshScheduler.setWidgetScheduleSource(getApplication(), "2x2", ScheduleRepository.SOURCE_SELF)
             WidgetRefreshScheduler.setWidgetScheduleSource(getApplication(), "4x2", ScheduleRepository.SOURCE_SELF)
             WidgetRefreshScheduler.setWidgetScheduleSource(getApplication(), "4x4", ScheduleRepository.SOURCE_SELF)
             _uiState.update {
                 it.copy(
                     hasPartnerSchedule = false,
+                    partnerSchedule = null,
+                    scheduleViewMode = "self",
                     partnerSyncId = "",
                     partnerShareStopped = false,
                     widget2x2Source = ScheduleRepository.SOURCE_SELF,
                     widget4x2Source = ScheduleRepository.SOURCE_SELF,
                     widget4x4Source = ScheduleRepository.SOURCE_SELF,
-                    snackbarMessage = "已清除 TA 的课表并取消订阅，全部小组件已切回「我的课表」。"
+                    snackbarMessage = "已清除搭子课表并取消订阅，已切回本人课表。"
                 )
             }
         }
@@ -1296,6 +1310,19 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setScheduleViewMode(mode: String) {
+        val clean = if (mode in setOf("self", "overlay", "partner")) mode else "self"
+        val effective = if (clean != "self" && !_uiState.value.hasPartnerSchedule) "self" else clean
+        appPreferences.scheduleViewMode = effective
+        _uiState.update { it.copy(scheduleViewMode = effective) }
+    }
+
+    fun setPartnerNickname(name: String) {
+        val clean = name.trim().take(6).ifBlank { "搭" }
+        appPreferences.partnerNickname = clean
+        _uiState.update { it.copy(partnerNickname = clean) }
+    }
+
     fun acceptDisclaimer() {
         appPreferences.disclaimerAccepted = true
         _uiState.update { it.copy(disclaimerAccepted = true) }
@@ -1614,21 +1641,66 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
      * - On external network failure, silently switches status indicator to "离线模式" with NO popup/snackbar.
      * - Automatically falls back to remoteJsonUrl if configured.
      */
-    fun triggerSilentStartupSyncIfNeeded() {
-        // Always silently check subscribed partner schedule on foreground resume
-        pullPartnerSyncSilentlyIfSubscribed()
+    /** Awaits pulling partner schedule from /api/drift/sync before unified widget redraw. */
+    private suspend fun pullPartnerSyncAwait() {
+        val partnerSyncId = appPreferences.partnerSyncId
+        if (partnerSyncId.isBlank()) return
+        when (val res = ScheduleShareClient.fetchSyncSchedule(
+            syncId = partnerSyncId,
+            since = appPreferences.partnerUpdatedAt,
+            configuredBaseUrl = appPreferences.shareApiBaseUrl
+        )) {
+            is PartnerSyncFetchResult.Updated -> {
+                val saved = withContext(Dispatchers.IO) { repository.savePartnerJson(res.rawJson) }
+                saved.onSuccess { cachedPartner ->
+                    appPreferences.partnerUpdatedAt = res.updatedAt
+                    appPreferences.partnerShareStopped = false
+                    _uiState.update {
+                        it.copy(
+                            hasPartnerSchedule = true,
+                            partnerSchedule = cachedPartner.schedule,
+                            partnerShareStopped = false
+                        )
+                    }
+                }
+            }
+            is PartnerSyncFetchResult.Stopped -> {
+                appPreferences.partnerShareStopped = true
+                _uiState.update { it.copy(partnerShareStopped = true) }
+            }
+            else -> Unit
+        }
+    }
 
+    fun triggerSilentStartupSyncIfNeeded() {
         if (_uiState.value.isSyncing) return
         val hasCampus = credentialStore.getCredentials().isConfigured && !credentialStore.authBlocked
         val remoteUrl = appPreferences.remoteJsonUrl
-        if (!hasCampus && remoteUrl.isBlank()) return
+        val hasPartnerSync = appPreferences.partnerSyncId.isNotBlank()
+        if (!hasCampus && remoteUrl.isBlank()) {
+            if (hasPartnerSync) {
+                viewModelScope.launch {
+                    pullPartnerSyncAwait()
+                    WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+                }
+            }
+            return
+        }
 
         val lastSync = maxOf(
             appPreferences.lastAutoSyncMillis,
             _uiState.value.cached.schedule.lastSyncTimeMillis
         )
         val elapsed = System.currentTimeMillis() - lastSync
-        if (lastSync > 0L && elapsed < SILENT_SYNC_COOLDOWN_MS) return
+        if (lastSync > 0L && elapsed < SILENT_SYNC_COOLDOWN_MS) {
+            if (hasPartnerSync) {
+                viewModelScope.launch {
+                    pullPartnerSyncAwait()
+                    WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+                }
+            }
+            return
+        }
 
         viewModelScope.launch {
             var result: SyncResult = if (hasCampus) {
@@ -1652,14 +1724,17 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                     pushMyScheduleSilentlyIfEnabled(result.schedule.rawJson)
+                    pullPartnerSyncAwait()
                     refreshUtilityBalances(silent = true)
                     refreshAcademic(silent = true)
                     WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
                 }
                 is SyncResult.Failure -> {
+                    pullPartnerSyncAwait()
                     if (result.code in NETWORK_FAILURE_CODES) {
                         _uiState.update { it.copy(isOfflineMode = true) }
                     }
+                    WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
                 }
             }
         }
@@ -1704,6 +1779,7 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                     pushMyScheduleSilentlyIfEnabled(result.schedule.rawJson)
+                    pullPartnerSyncAwait()
                     refreshUtilityBalances(silent = true)
                     refreshAcademic(silent = true)
                     WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())

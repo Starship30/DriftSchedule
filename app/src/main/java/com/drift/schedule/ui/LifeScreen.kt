@@ -75,7 +75,8 @@ fun LifeScreen(
     var showRealDormDialog by remember { mutableStateOf(false) }
 
     val lightMeter = utility.meters.firstOrNull { !it.isWater && !it.shortLabel.contains("空调") }
-    val acMeter = utility.meters.firstOrNull { !it.isWater && it.shortLabel.contains("空调") }
+    val acMeter = utility.meters.firstOrNull { !it.isWater && (it.shortLabel.contains("空调") || it.eqptName.contains("空调") || it.eqptName.contains("末端")) }
+        ?: utility.meters.filter { !it.isWater }.getOrNull(1)
     val waterMeter = utility.meters.firstOrNull { it.isWater }
     val netFee = utility.netFee
 
@@ -539,10 +540,36 @@ internal fun RealDormTreePickerDialog(
                                                     step = 3
                                                 }
                                                 else -> {
-                                                    val baseName = item.second.removeSuffix("空调").trim()
-                                                    val acPartner = rooms.firstOrNull {
-                                                        it.first != item.first &&
-                                                            (it.second == "${baseName}空调" || it.second == baseName)
+                                                    fun normalizeRoomBase(raw: String): String {
+                                                        return raw
+                                                            .replace("空调末端", "")
+                                                            .replace("空调", "")
+                                                            .replace("（", "")
+                                                            .replace("）", "")
+                                                            .replace("(", "")
+                                                            .replace(")", "")
+                                                            .replace("-", "")
+                                                            .replace(" ", "")
+                                                            .trim()
+                                                    }
+                                                    val baseName = item.second
+                                                        .replace("空调末端", "")
+                                                        .replace("空调", "")
+                                                        .replace("（）", "")
+                                                        .replace("()", "")
+                                                        .trim()
+                                                    val normBase = normalizeRoomBase(item.second)
+                                                    val digitsOnly = Regex("\\d+").findAll(normBase).joinToString("") { it.value }
+                                                    val acPartner = rooms.firstOrNull { candidate ->
+                                                        if (candidate.first == item.first) return@firstOrNull false
+                                                        val candNorm = normalizeRoomBase(candidate.second)
+                                                        val candIsAc = candidate.second.contains("空调") || item.second.contains("空调")
+                                                        if (!candIsAc) return@firstOrNull false
+                                                        if (candNorm.equals(normBase, ignoreCase = true)) return@firstOrNull true
+                                                        if (digitsOnly.isNotEmpty()) {
+                                                            val candDigits = Regex("\\d+").findAll(candNorm).joinToString("") { it.value }
+                                                            candDigits == digitsOnly
+                                                        } else false
                                                     }
                                                     val combinedIds = listOfNotNull(item.first, acPartner?.first)
                                                         .distinct()

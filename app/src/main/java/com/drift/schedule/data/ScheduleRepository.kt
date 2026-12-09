@@ -69,6 +69,14 @@ class ScheduleRepository(private val context: Context) {
 
     fun hasPartnerSchedule(): Boolean = partnerCacheFile.exists()
 
+    fun loadPartnerScheduleOrNull(): ParsedSchedule? {
+        val pFile = partnerCacheFile
+        if (!pFile.exists()) return null
+        return runCatching {
+            ScheduleParser.parseScheduleJson(pFile.readText(Charsets.UTF_8))
+        }.getOrNull()
+    }
+
     fun savePartnerJson(rawJson: String): Result<CachedSchedule> {
         return runCatching {
             val parsed = ScheduleParser.parseScheduleJson(rawJson)
@@ -195,6 +203,7 @@ class ScheduleRepository(private val context: Context) {
     companion object {
         const val SOURCE_SELF = "self"
         const val SOURCE_PARTNER = "partner"
+        const val SOURCE_FLIP = "flip"
         private const val CACHE_FILE_NAME = "hsnu_schedule_cache.json"
         private const val PARTNER_CACHE_FILE_NAME = "partner_schedule.json"
         private const val DEFAULT_ASSET_NAME = "default_schedule.json"

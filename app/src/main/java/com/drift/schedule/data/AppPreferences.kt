@@ -56,6 +56,15 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_PARTNER_SHARE_STOPPED, false)
         set(value) = prefs.edit().putBoolean(KEY_PARTNER_SHARE_STOPPED, value).apply()
 
+    var partnerNickname: String
+        get() = prefs.getString(KEY_PARTNER_NICKNAME, "搭").orEmpty().trim().ifBlank { "搭" }
+        set(value) = prefs.edit().putString(KEY_PARTNER_NICKNAME, value.trim().take(6).ifBlank { "搭" }).apply()
+
+    /** "self" | "overlay" | "partner" */
+    var scheduleViewMode: String
+        get() = prefs.getString(KEY_SCHEDULE_VIEW_MODE, "self").orEmpty().ifBlank { "self" }
+        set(value) = prefs.edit().putString(KEY_SCHEDULE_VIEW_MODE, value).apply()
+
     fun clearPartnerSubscription() {
         prefs.edit()
             .remove(KEY_PARTNER_SYNC_ID)
@@ -187,6 +196,8 @@ class AppPreferences(context: Context) {
         private const val KEY_PARTNER_SYNC_ID = "partner_sync_id"
         private const val KEY_PARTNER_UPDATED_AT = "partner_updated_at"
         private const val KEY_PARTNER_SHARE_STOPPED = "partner_share_stopped"
+        private const val KEY_PARTNER_NICKNAME = "partner_nickname"
+        private const val KEY_SCHEDULE_VIEW_MODE = "schedule_view_mode"
         private const val KEY_WIDGET_BG_DIM_ALPHA = "widget_bg_dim_alpha"
         private const val KEY_MAIN_BG_DIM_ALPHA = "main_bg_dim_alpha"
         private const val KEY_MAIN_BG_BLUR_RADIUS = "main_bg_blur_radius"
