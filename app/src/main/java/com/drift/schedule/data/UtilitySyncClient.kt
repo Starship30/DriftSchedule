@@ -195,51 +195,78 @@ class UtilitySyncClient(
         cachedScaToken = scaToken
         cachedUseWebVpn = useWebVpn
 
-        val roomsBody = JSONObject().apply {
-            put("user_number", userNumber)
-            put("isHaveAir", true)
-        }.toString()
-        val roomsRaw = postZhnyJson(
-            path = "/cpp/payRecordStudentMobile/getRoomAndStudentDatas",
-            jsonBody = roomsBody,
-            scaToken = scaToken,
-            useWebVpn = useWebVpn
-        )
-        val roomsJson = JSONObject(roomsRaw)
-        if (roomsJson.optInt("errcode", 0) != 1) {
-            throw IllegalStateException(roomsJson.optString("errmsg", "获取绑定宿舍信息失败"))
-        }
-        val roomsArr = roomsJson.optJSONArray("data") ?: JSONArray()
         val discoveredRooms = linkedMapOf<String, String>()
+        val discoveredRoomNames = linkedMapOf<String, String>()
+        val roomOrder = mutableListOf<String>()
         var primaryRoomName = ""
-        for (i in 0 until roomsArr.length()) {
-            val item = roomsArr.optJSONObject(i) ?: continue
-            val rid = (item.opt("room_id") ?: item.opt("roomId"))?.toString().orEmpty().trim()
-            val area = item.optString("area_name", "")
-                .ifBlank { item.optString("areaName", "") }
-                .ifBlank { item.optString("building_name", "") }
-                .trim()
-            val rname = item.optString("room_name", "")
-                .ifBlank { item.optString("roomName", "") }
-                .ifBlank { item.optString("dorm_name", "") }
-                .trim()
-            val fullLabel = listOf(area, rname).filter { it.isNotBlank() }.joinToString(" · ")
-            if (rid.isNotEmpty() && rid != "null") {
-                discoveredRooms[rid] = fullLabel.ifBlank { "宿舍 $rid" }
+
+        if (userNumber.isNotBlank()) {
+            val roomsBody = JSONObject().apply {
+                put("user_number", userNumber)
+                put("isHaveAir", true)
+            }.toString()
+            runCatching {
+                val roomsRaw = postZhnyJson(
+                    path = "/cpp/payRecordStudentMobile/getRoomAndStudentDatas",
+                    jsonBody = roomsBody,
+                    scaToken = scaToken,
+                    useWebVpn = useWebVpn
+                )
+                val roomsJson = JSONObject(roomsRaw)
+                if (roomsJson.optInt("errcode", 0) == 1) {
+                    val roomsArr = roomsJson.optJSONArray("data") ?: JSONArray()
+                    for (i in 0 until roomsArr.length()) {
+                        val item = roomsArr.optJSONObject(i) ?: continue
+                        val rid = (item.opt("room_id") ?: item.opt("roomId"))?.toString().orEmpty().trim()
+                        val area = item.optString("area_name", "")
+                            .ifBlank { item.optString("areaName", "") }
+                            .ifBlank { item.optString("building_name", "") }
+                            .trim()
+                        val rname = item.optString("room_name", "")
+                            .ifBlank { item.optString("roomName", "") }
+                            .ifBlank { item.optString("dorm_name", "") }
+                            .trim()
+                        val fullLabel = listOf(area, rname).filter { it.isNotBlank() }.joinToString(" · ")
+                        if (rid.isNotEmpty() && rid != "null") {
+                            if (!discoveredRooms.containsKey(rid)) roomOrder.add(rid)
+                            discoveredRooms[rid] = fullLabel.ifBlank { "宿舍 $rid" }
+                            discoveredRoomNames[rid] = rname
+                        }
+                        if (primaryRoomName.isBlank() && rname.isNotBlank()) primaryRoomName = rname
+                    }
+                }
             }
-            if (primaryRoomName.isBlank() && rname.isNotBlank()) primaryRoomName = rname
         }
+
+        // User-selected dorm ALWAYS takes priority over auto-discovered bound dorm (aligned with iOS)
         val savedRoomIds = utilityRepository.selectedDormRoomId
             .split(",")
             .map { it.trim() }
             .filter { it.isNotEmpty() }
         val queryRoomIds = when {
-            discoveredRooms.isNotEmpty() -> discoveredRooms.keys.toList()
-            savedRoomIds.isNotEmpty() -> savedRoomIds
+            savedRoomIds.isNotEmpty() -> {
+                val combined = savedRoomIds.toMutableList()
+                if (combined.size == 1) {
+                    val singleId = combined.first()
+                    val singleName = discoveredRoomNames[singleId].orEmpty()
+                    if (singleName.isNotBlank()) {
+                        val baseName = singleName.removeSuffix("空调").trim()
+                        val partnerId = roomOrder.firstOrNull { rid ->
+                            rid != singleId && (discoveredRoomNames[rid] == "${baseName}空调" || discoveredRoomNames[rid] == baseName)
+                        }
+                        if (partnerId != null) {
+                            combined.add(partnerId)
+                            utilityRepository.selectedDormRoomId = combined.joinToString(",")
+                        }
+                    }
+                }
+                combined
+            }
+            roomOrder.isNotEmpty() -> roomOrder
             else -> emptyList()
         }
         if (queryRoomIds.isEmpty()) {
-            throw IllegalStateException("当前账号未绑定宿舍水电表，可在「生活」页选择宿舍绑定。")
+            throw IllegalStateException("当前账号未绑定宿舍水电表，可在「生活」页或「设置」中选择宿舍绑定。")
         }
 
         val balBody = JSONObject().apply {

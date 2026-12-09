@@ -93,9 +93,8 @@ fun LifeScreen(
 
     fun formatUsageSubtitle(meter: UtilityMeter?, stats: UtilityUsageStats?): String {
         if (meter == null) return "未绑定表具"
-        val baseName = meter.eqptName.ifBlank { meter.shortLabel }
-        if (stats == null) return baseName
-        return "$baseName · 日均 ${String.format("%.1f", stats.dailyAvg)}${meter.unit}（约${stats.estimatedDays}天）"
+        if (stats == null) return "记录中..."
+        return "日均 ${String.format("%.1f", stats.dailyAvg)}${meter.unit} · 约${stats.estimatedDays}天"
     }
 
     val updatedLabel = if (utility.updatedAtMillis > 0L) {
@@ -170,41 +169,37 @@ fun LifeScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Dorm section header: Left blue bolt + dorm name | Right 更新于 MM-dd HH:mm
+                // Dorm caption: light-gray "楼栋 · 房间号" matching iOS 2×2 reference
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = IosIcons.Bolt,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = state.customDormLabel.ifBlank { utility.roomLabel }.ifBlank { "未绑定宿舍" },
-                        color = palette.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
+                        color = palette.textSecondary,
+                        fontSize = 14.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    Text(
-                        text = "更新于 $updatedLabel",
-                        color = palette.textTertiary,
-                        fontSize = 12.sp
-                    )
+                    if (utility.updatedAtMillis > 0L) {
+                        Text(
+                            text = "更新于 $updatedLabel",
+                            color = palette.textTertiary,
+                            fontSize = 12.sp
+                        )
+                    }
                 }
 
                 if (!utility.hasData) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .iosCardSurface(liquidGlassEnabled = false, cornerRadius = 16.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(palette.solidCard)
                             .padding(vertical = 32.dp, horizontal = 20.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -222,163 +217,111 @@ fun LifeScreen(
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "自动复用校园统一认证，无需额外输入密码",
-                                color = palette.textSecondary,
-                                fontSize = 12.sp
-                            )
                         }
                     }
                 } else {
-                    // 3 Uniform Pure-White Zero-Shadow Horizontal Utility Cards
-                    val lightStats = lightMeter?.let { utility.usageStats[it.historyKey] }
-                    LifeHorizontalMeterCard(
-                        icon = IosIcons.Bolt,
-                        iconTint = Color(0xFFFF9500),
-                        iconBg = Color(0x1FFF9500),
-                        title = "照明插座",
-                        subtitle = formatUsageSubtitle(lightMeter, lightStats),
-                        value = lightMeter?.surplusText ?: "--",
-                        unit = lightMeter?.unit ?: "度",
-                        warningColor = meterWarningColor(lightMeter)
-                    )
-
-                    val acStats = acMeter?.let { utility.usageStats[it.historyKey] }
-                    LifeHorizontalMeterCard(
-                        icon = IosIcons.Snowflake,
-                        iconTint = Color(0xFF34C759),
-                        iconBg = Color(0x1F34C759),
-                        title = "空调电费",
-                        subtitle = formatUsageSubtitle(acMeter, acStats),
-                        value = acMeter?.surplusText ?: "--",
-                        unit = acMeter?.unit ?: "度",
-                        warningColor = meterWarningColor(acMeter)
-                    )
-
-                    val waterStats = waterMeter?.let { utility.usageStats[it.historyKey] }
-                    LifeHorizontalMeterCard(
-                        icon = IosIcons.WaterDrop,
-                        iconTint = Color(0xFF007AFF),
-                        iconBg = Color(0x1F007AFF),
-                        title = "生活用水",
-                        subtitle = formatUsageSubtitle(waterMeter, waterStats),
-                        value = waterMeter?.surplusText ?: "--",
-                        unit = waterMeter?.unit ?: "吨",
-                        warningColor = meterWarningColor(waterMeter)
-                    )
-
-                    // Campus Network Self-Service Panel (Single Merged White Card)
-                    Spacer(modifier = Modifier.height(4.dp))
+                    // Restored 2×2 iOS Pure-White Large-Radius Grid (exact match to screenshot)
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(
-                            imageVector = IosIcons.Wifi,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(16.dp)
+                        val lightStats = lightMeter?.let { utility.usageStats[it.historyKey] }
+                        LifeMetricCard(
+                            icon = IosIcons.Bolt,
+                            iconBg = Color(0xFFFF9500),
+                            title = "照明插座",
+                            value = lightMeter?.surplusText ?: "--",
+                            unit = lightMeter?.unit ?: "度",
+                            subtitle = formatUsageSubtitle(lightMeter, lightStats),
+                            warningColor = meterWarningColor(lightMeter),
+                            liquidGlassEnabled = false,
+                            modifier = Modifier.weight(1f)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "校园网自助面板",
-                            color = palette.textPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
+
+                        val acStats = acMeter?.let { utility.usageStats[it.historyKey] }
+                        LifeMetricCard(
+                            icon = IosIcons.Bolt,
+                            iconBg = Color(0xFF34C759),
+                            title = "空调电费",
+                            value = acMeter?.surplusText ?: "--",
+                            unit = acMeter?.unit ?: "度",
+                            subtitle = formatUsageSubtitle(acMeter, acStats),
+                            warningColor = meterWarningColor(acMeter),
+                            liquidGlassEnabled = false,
+                            modifier = Modifier.weight(1f)
                         )
                     }
 
-                    val isUnpaidNet = netFee != null && netFee.expireDate.isBlank() && netFee.planName == "未开通套餐"
-                    val balanceDouble = netFee?.leftMoney ?: 0.0
-                    val isLowBalance = netFee == null || balanceDouble <= 5.0
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(palette.solidCard)
-                            .padding(16.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = when {
-                                        netFee == null -> "暂未获取校园网"
-                                        isUnpaidNet -> "未开通校园网套餐"
-                                        else -> netFee.planName.ifBlank { "校园宽带" }
-                                    },
-                                    color = palette.textPrimary,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = if (!isUnpaidNet && !netFee?.expireDate.isNullOrBlank()) {
-                                        "到期日：${netFee!!.expireDate}"
-                                    } else {
-                                        "暂未购买校园网套餐"
-                                    },
-                                    color = palette.textSecondary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = "账户余额",
-                                    color = palette.textSecondary,
-                                    fontSize = 11.sp
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = if (netFee != null) "¥${netFee.leftMoneyText}" else "¥--",
-                                    color = if (isLowBalance) orangeWarn else palette.textPrimary,
-                                    fontSize = 22.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    style = TextStyle(fontFeatureSettings = "tnum")
-                                )
-                            }
+                        val waterStats = waterMeter?.let { utility.usageStats[it.historyKey] }
+                        LifeMetricCard(
+                            icon = IosIcons.WaterDrop,
+                            iconBg = Color(0xFF007AFF),
+                            title = "生活用水",
+                            value = waterMeter?.surplusText ?: "--",
+                            unit = waterMeter?.unit ?: "吨",
+                            subtitle = formatUsageSubtitle(waterMeter, waterStats),
+                            warningColor = meterWarningColor(waterMeter),
+                            liquidGlassEnabled = false,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        val daysLeft = netFee?.daysUntilExpire()
+                        val isUnpaidNet = netFee != null && netFee.expireDate.isBlank() && netFee.planName == "未开通套餐"
+                        val netValue = when {
+                            netFee == null -> "--"
+                            isUnpaidNet -> "未开通"
+                            netFee.expireDate.length >= 10 -> netFee.expireDate.substring(5, 10)
+                            else -> "¥${netFee.leftMoneyText}"
                         }
+                        val netUnit = if (netFee != null && !isUnpaidNet && netFee.expireDate.length >= 10) "到期" else ""
+                        val netSub = when {
+                            netFee == null -> "暂未获取校园网"
+                            isUnpaidNet -> "暂未购买校园网套餐"
+                            daysLeft != null && daysLeft >= 0L -> "剩 $daysLeft 天 · ${netFee.planName}"
+                            daysLeft != null -> "已到期 · ${netFee.planName}"
+                            else -> netFee.planName
+                        }
+                        val netWarnColor = when {
+                            isUnpaidNet -> null
+                            daysLeft != null && daysLeft <= 1L -> redWarn
+                            daysLeft != null && daysLeft <= 3L -> orangeWarn
+                            else -> null
+                        }
+                        LifeMetricCard(
+                            icon = IosIcons.Wifi,
+                            iconBg = Color(0xFF5856D6),
+                            title = "校园网",
+                            value = netValue,
+                            unit = netUnit,
+                            subtitle = netSub,
+                            warningColor = netWarnColor,
+                            liquidGlassEnabled = false,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
 
-                        Spacer(modifier = Modifier.height(12.dp))
-                        HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    // Compact Campus Network Details Card
+                    if (netFee != null && (!netFee.usedFlowGbText.isNullOrBlank() || netFee.maxOnlineCount > 0)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(palette.solidCard)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Column {
-                                Text(text = "已用流量", color = palette.textSecondary, fontSize = 11.sp)
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = netFee?.usedFlowGbText?.ifBlank { "--" } ?: "--",
-                                    color = palette.textPrimary,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    style = TextStyle(fontFeatureSettings = "tnum")
-                                )
+                            if (netFee.usedFlowGbText.isNotBlank()) {
+                                LifeDetailRow(label = "本月已用流量", value = netFee.usedFlowGbText)
                             }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(text = "在线终端", color = palette.textSecondary, fontSize = 11.sp)
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = if (netFee != null && netFee.maxOnlineCount > 0) {
-                                        "${netFee.onlineCount} / ${netFee.maxOnlineCount}"
-                                    } else "--",
-                                    color = palette.textPrimary,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    style = TextStyle(fontFeatureSettings = "tnum")
-                                )
+                            if (netFee.usedFlowGbText.isNotBlank() && netFee.maxOnlineCount > 0) {
+                                HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
+                            }
+                            if (netFee.maxOnlineCount > 0) {
+                                LifeDetailRow(label = "当前在线终端", value = "${netFee.onlineCount} / ${netFee.maxOnlineCount} 台")
                             }
                         }
                     }
@@ -450,7 +393,7 @@ fun LifeScreen(
 }
 
 @Composable
-private fun RealDormTreePickerDialog(
+internal fun RealDormTreePickerDialog(
     viewModel: ScheduleViewModel,
     onDismiss: () -> Unit,
     onSelected: (label: String, roomIdsCsv: String) -> Unit

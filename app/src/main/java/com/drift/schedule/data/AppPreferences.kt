@@ -152,6 +152,10 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_DISCLAIMER_ACCEPTED, false)
         set(value) = prefs.edit().putBoolean(KEY_DISCLAIMER_ACCEPTED, value).apply()
 
+    var ignoredUpdateVersionCode: Int
+        get() = prefs.getInt(KEY_IGNORED_UPDATE_VERSION_CODE, 0)
+        set(value) = prefs.edit().putInt(KEY_IGNORED_UPDATE_VERSION_CODE, value).apply()
+
     var gradeAlertEnabled: Boolean
         get() = prefs.getBoolean(KEY_GRADE_ALERT_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_GRADE_ALERT_ENABLED, value).apply()
@@ -205,6 +209,7 @@ class AppPreferences(context: Context) {
         private const val KEY_LAST_CLASS_REMINDER_KEY = "last_class_reminder_key"
         private const val KEY_FLOATING_NOTIFICATION_ENABLED = "floating_notification_enabled"
         private const val KEY_DISCLAIMER_ACCEPTED = "disclaimer_accepted"
+        private const val KEY_IGNORED_UPDATE_VERSION_CODE = "ignored_update_version_code"
         private const val KEY_GRADE_ALERT_ENABLED = "grade_alert_enabled"
         private const val KEY_GRADE_HIDE_SCORES = "grade_hide_scores"
         private const val KEY_THEME_MODE = "theme_mode"

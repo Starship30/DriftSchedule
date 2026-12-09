@@ -122,6 +122,21 @@ class UtilityRepository(context: Context) {
         get() = appPrefs.customDormLabel
         set(value) { appPrefs.customDormLabel = value }
 
+    /** Clears cached water/electricity meters & usage history when switching dorms (keeps campus net info). */
+    fun clearMetersAndHistory(): UtilitySnapshot {
+        historyFile.delete()
+        val current = load()
+        val cleared = UtilitySnapshot(
+            roomLabel = customDormLabel,
+            meters = emptyList(),
+            netFee = current.netFee,
+            updatedAtMillis = 0L,
+            usageStats = emptyMap()
+        )
+        save(cleared)
+        return cleared
+    }
+
     fun load(): UtilitySnapshot {
         if (!cacheFile.exists()) return UtilitySnapshot()
         return runCatching {

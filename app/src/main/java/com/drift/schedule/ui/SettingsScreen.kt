@@ -1,11 +1,15 @@
 package com.drift.schedule.ui
 
 import android.Manifest
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -76,6 +80,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -86,6 +91,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.drift.schedule.BuildConfig
+import com.drift.schedule.R
 import com.drift.schedule.automation.ClassAutomationManager
 import com.drift.schedule.data.ScheduleRepository
 import com.drift.schedule.data.SyncDiagnosticLog
@@ -111,6 +117,7 @@ private enum class SettingsRoute(val title: String) {
     NOTIFICATIONS("通知与提醒"),
     APPEARANCE("外观与小组件"),
     ABOUT("关于与反馈"),
+    FEEDBACK("问题反馈"),
     DISCLAIMER("免责声明")
 }
 
@@ -134,7 +141,10 @@ fun SettingsScreen(
     }
 
     BackHandler(enabled = currentRoute != SettingsRoute.ROOT) {
-        currentRoute = if (currentRoute == SettingsRoute.DISCLAIMER) SettingsRoute.ABOUT else SettingsRoute.ROOT
+        currentRoute = when (currentRoute) {
+            SettingsRoute.DISCLAIMER, SettingsRoute.FEEDBACK -> SettingsRoute.ABOUT
+            else -> SettingsRoute.ROOT
+        }
     }
 
     val jsonFilePicker = rememberLauncherForActivityResult(
@@ -302,7 +312,19 @@ fun SettingsScreen(
                 bottomContentPadding = bottomContentPadding,
                 onBack = { currentRoute = SettingsRoute.ROOT }
             ) {
-                AboutSettingsContent(onOpenDisclaimer = { currentRoute = SettingsRoute.DISCLAIMER })
+                AboutSettingsContent(
+                    state = state,
+                    viewModel = viewModel,
+                    onOpenFeedback = { currentRoute = SettingsRoute.FEEDBACK },
+                    onOpenDisclaimer = { currentRoute = SettingsRoute.DISCLAIMER }
+                )
+            }
+            SettingsRoute.FEEDBACK -> SettingsSubPageScaffold(
+                title = route.title,
+                bottomContentPadding = bottomContentPadding,
+                onBack = { currentRoute = SettingsRoute.ABOUT }
+            ) {
+                FeedbackSettingsContent()
             }
             SettingsRoute.DISCLAIMER -> SettingsSubPageScaffold(
                 title = route.title,
@@ -648,6 +670,7 @@ private fun SettingsRootPage(
                 badgeColor = Color(0xFF8E8E93),
                 title = "关于与反馈",
                 value = "v${BuildConfig.VERSION_NAME}",
+                badgeCount = if (state.availableUpdate != null) 1 else 0,
                 onClick = { onNavigate(SettingsRoute.ABOUT) }
             )
         }
@@ -1134,175 +1157,95 @@ private fun UtilitySettingsContent(
     viewModel: ScheduleViewModel
 ) {
     val palette = LocalGlassPalette.current
-    val utility = state.utility
+    var showDormPicker by remember { mutableStateOf(false) }
+    val dormLabel = state.customDormLabel.ifBlank { state.utility.roomLabel }.ifBlank { "自动识别" }
 
-    SettingsSubPageIntroCard(
-        icon = IosIcons.Bolt,
-        badgeColor = Color(0xFFFF9500),
-        title = "宿舍水电与网费",
-        description = "绑定所在楼栋与宿舍水电表具，自动查询智慧能源余额与校园网套餐，并在低余额时推送预警。"
-    )
-
-    IosSettingsSection(title = "宿舍绑定与实时水电") {
+    // Clean configuration-only iOS grouped card (live balances live exclusively on LifeScreen)
+    IosSettingsSection(title = "宿舍与刷新") {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { showDormPicker = true }
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = utility.roomLabel.ifBlank { "自动识别绑定宿舍" },
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textPrimary
-                )
-                val timeText = if (utility.updatedAtMillis > 0L) {
-                    val formatted = Instant.ofEpochMilli(utility.updatedAtMillis)
-                        .atZone(ZoneId.systemDefault())
-                        .format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))
-                    "上次更新：$formatted"
-                } else {
-                    "复用校园账号免密换票，点击右侧刷新"
-                }
-                Text(text = timeText, fontSize = 12.sp, color = palette.textSecondary)
-            }
-            FilledTonalButton(
-                onClick = { viewModel.refreshUtilityBalances(silent = false) },
-                enabled = !state.isRefreshingUtility
-            ) {
-                if (state.isRefreshingUtility) {
-                    CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(IosIcons.ArrowClockwise, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("刷新")
-            }
+            Text(
+                text = "当前宿舍",
+                fontSize = 15.sp,
+                color = palette.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = dormLabel,
+                fontSize = 14.sp,
+                color = palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = IosIcons.ChevronRight,
+                contentDescription = null,
+                tint = palette.textTertiary,
+                modifier = Modifier.size(18.dp)
+            )
         }
 
-        if (utility.hasData) {
-            Spacer(modifier = Modifier.height(14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                utility.meters.forEach { meter ->
-                    val valueColor = when {
-                        meter.isLowBalance -> palette.danger
-                        meter.isWater -> palette.accent
-                        else -> palette.textPrimary
-                    }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (palette.isDark) Color(0x18FFFFFF) else Color(0x0A000000))
-                            .padding(horizontal = 10.dp, vertical = 12.dp)
-                    ) {
-                        Text(
-                            text = meter.shortLabel,
-                            fontSize = 11.sp,
-                            color = palette.textSecondary,
-                            maxLines = 1
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "${meter.surplusText} ${meter.unit}",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = valueColor,
-                            maxLines = 1
-                        )
-                        if (meter.isLowBalance) {
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "余额偏低",
-                                fontSize = 10.sp,
-                                color = palette.danger,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        utility.netFee?.let { nf ->
-            Spacer(modifier = Modifier.height(12.dp))
-            val daysLeft = nf.daysUntilExpire()
-            val expireBadgeText = when {
-                nf.expireDate.isNotBlank() && daysLeft != null -> {
-                    if (daysLeft >= 0L) "${nf.expireDate}（剩 ${daysLeft} 天）" else "${nf.expireDate}（已到期）"
-                }
-                nf.expireDate.isNotBlank() -> nf.expireDate
-                else -> "¥${nf.leftMoneyText}"
-            }
+        if (state.selectedDormRoomId.isNotBlank()) {
+            HorizontalDivider(thickness = 0.5.dp, color = palette.separator, modifier = Modifier.padding(vertical = 4.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (palette.isDark) Color(0x18FFFFFF) else Color(0x0A000000))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { viewModel.clearDormSelection() }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "校园网 · ${nf.planName}",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = "到期时间：$expireBadgeText",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (nf.isExpiringSoon) palette.danger else palette.accent
-                    )
-                    val detail = buildString {
-                        if (nf.usedFlowGbText.isNotBlank()) append("本月流量 ${nf.usedFlowGbText}")
-                        if (nf.maxOnlineCount > 0) {
-                            if (isNotEmpty()) append(" · ")
-                            append("在线 ${nf.onlineCount}/${nf.maxOnlineCount} 台")
-                        }
-                    }
-                    if (detail.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(text = detail, fontSize = 11.sp, color = palette.textSecondary)
-                    }
-                }
+                Text(
+                    text = "恢复自动识别宿舍",
+                    fontSize = 15.sp,
+                    color = palette.textSecondary
+                )
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
-        Text(
-            text = "提示：可在桌面添加「Drift 宿舍水电」小组件（支持 4×1 / 2×2 自由缩放与自动刷新）。",
-            fontSize = 12.sp,
-            color = palette.textSecondary
-        )
+        HorizontalDivider(thickness = 0.5.dp, color = palette.separator, modifier = Modifier.padding(vertical = 4.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(enabled = !state.isRefreshingUtility) {
+                    viewModel.refreshUtilityBalances(silent = false)
+                }
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = if (state.isRefreshingUtility) "正在刷新…" else "立即刷新水电与校园网",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.accent
+            )
+            if (state.isRefreshingUtility) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+            }
+        }
     }
 
-    IosSettingsSection(title = "宿舍余额低价预警") {
+    IosSettingsSection(title = "低余额预警") {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "低余额自动预警通知",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textPrimary
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "水电余量低于设定阈值或校园网剩 ≤ 2 天到期时推送通知并在设置页标红提醒。",
-                    fontSize = 12.sp,
-                    color = palette.textSecondary
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = "低余额本地通知预警",
+                fontSize = 15.sp,
+                color = palette.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
             IosSwitch(
                 checked = state.utilityLowAlertEnabled,
                 onCheckedChange = { viewModel.setUtilityLowAlertEnabled(it) }
@@ -1310,7 +1253,7 @@ private fun UtilitySettingsContent(
         }
 
         if (state.utilityLowAlertEnabled) {
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
             Spacer(modifier = Modifier.height(10.dp))
             Row(
@@ -1318,12 +1261,8 @@ private fun UtilitySettingsContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = "电费预警阈值", fontSize = 14.sp, color = palette.textPrimary)
-                Text(
-                    text = "${state.utilityLowThreshold.toInt()} 度",
-                    fontSize = 14.sp,
-                    color = palette.textSecondary
-                )
+                Text(text = "电费阈值", fontSize = 14.sp, color = palette.textPrimary)
+                Text(text = "${state.utilityLowThreshold.toInt()} 度", fontSize = 14.sp, color = palette.textSecondary)
             }
             Slider(
                 value = state.utilityLowThreshold.coerceIn(1f, 50f),
@@ -1338,12 +1277,8 @@ private fun UtilitySettingsContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = "水费预警阈值", fontSize = 14.sp, color = palette.textPrimary)
-                Text(
-                    text = String.format("%.1f 吨", state.utilityWaterLowThreshold),
-                    fontSize = 14.sp,
-                    color = palette.textSecondary
-                )
+                Text(text = "水费阈值", fontSize = 14.sp, color = palette.textPrimary)
+                Text(text = String.format("%.1f 吨", state.utilityWaterLowThreshold), fontSize = 14.sp, color = palette.textSecondary)
             }
             Slider(
                 value = state.utilityWaterLowThreshold.coerceIn(0.5f, 15f),
@@ -1351,6 +1286,17 @@ private fun UtilitySettingsContent(
                 valueRange = 0.5f..15f
             )
         }
+    }
+
+    if (showDormPicker) {
+        RealDormTreePickerDialog(
+            viewModel = viewModel,
+            onDismiss = { showDormPicker = false },
+            onSelected = { label, roomIdsCsv ->
+                viewModel.saveDormSelection(label, roomIdsCsv)
+                showDormPicker = false
+            }
+        )
     }
 }
 
@@ -1367,13 +1313,6 @@ private fun ScheduleDataSettingsContent(
     var manualStartInput by remember(schedule.semesterStart) {
         mutableStateOf(schedule.semesterStart.toString())
     }
-
-    SettingsSubPageIntroCard(
-        icon = IosIcons.ArrowUpDown,
-        badgeColor = Color(0xFF32ADE6),
-        title = "课表与数据",
-        description = "支持合并 JSON 双端互通导入导出、全量同步整学期，以及集中管理本地调课与隐藏补丁。"
-    )
 
     IosSettingsSection(title = "导入、导出与同步") {
         IosNavigationRow(
@@ -1536,14 +1475,7 @@ private fun PartnerSettingsContent(
     var serverUrlInput by remember(state.shareApiBaseUrl) { mutableStateOf(state.shareApiBaseUrl) }
     var showAdvancedServer by remember { mutableStateOf(false) }
 
-    SettingsSubPageIntroCard(
-        icon = IosIcons.People,
-        badgeColor = Color(0xFFFF2D55),
-        title = "双人课表",
-        description = "通过 6 位邀请短码、8 位持久同步码或纯离线 DRIFT1: 口令与对方互通课表，分享时自动剥离个人笔记。"
-    )
-
-    IosSettingsSection(title = "共享我的课表（长期同步 & 一次性短码）") {
+    IosSettingsSection(title = "共享我的课表") {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -1785,14 +1717,7 @@ private fun NotificationsSettingsContent(
     val palette = LocalGlassPalette.current
     val context = LocalContext.current
 
-    SettingsSubPageIntroCard(
-        icon = IosIcons.Bell,
-        badgeColor = Color(0xFFFF3B30),
-        title = "通知与提醒",
-        description = "通过系统本地通知与顶部悬浮窗准时推送课前提醒、考试倒计时、新出成绩与水电低余额预警。"
-    )
-
-    IosSettingsSection(title = "课程提醒与自动化") {
+    IosSettingsSection(title = "课程提醒") {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -2098,14 +2023,7 @@ private fun AppearanceSettingsContent(
     val palette = LocalGlassPalette.current
     var previewWidgetSize by remember { mutableIntStateOf(0) } // 0 = 2x2, 1 = 4x2, 2 = 4x4
 
-    SettingsSubPageIntroCard(
-        icon = IosIcons.Sparkles,
-        badgeColor = Color(0xFFAF52DE),
-        title = "外观与小组件",
-        description = "切换浅色与深色模式，分别定制主课表壁纸与小组件壁纸，并实时预览不同尺寸的小组件。"
-    )
-
-    IosSettingsSection(title = "主题与材质") {
+    IosSettingsSection(title = "外观与主题") {
         val modes = listOf("system" to "跟随系统", "light" to "浅色", "dark" to "纯黑夜间")
         Row(
             modifier = Modifier
@@ -2374,141 +2292,355 @@ private fun AppearanceSettingsContent(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AboutSettingsContent(
+    state: ScheduleUiState,
+    viewModel: ScheduleViewModel,
+    onOpenFeedback: () -> Unit,
     onOpenDisclaimer: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    val diagSummary = remember { buildDeviceDiagnostics() }
-    var feedbackDesc by remember { mutableStateOf("") }
+    var showCoffeeSheet by remember { mutableStateOf(false) }
 
-    SettingsSubPageIntroCard(
-        icon = IosIcons.Gear,
-        badgeColor = Color(0xFF8E8E93),
-        title = "Drift",
-        description = "原生校园课表、学业成绩与宿舍水电助手。"
-    )
-
-    IosSettingsSection(title = "应用信息") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(text = "版本", fontSize = 15.sp, color = palette.textPrimary)
-            Text(text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", fontSize = 14.sp, color = palette.textSecondary)
-        }
-        HorizontalDivider(thickness = 0.5.dp, color = palette.separator, modifier = Modifier.padding(vertical = 10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(text = "最低系统", fontSize = 15.sp, color = palette.textPrimary)
-            Text(text = "Android 8.0 (API 26)", fontSize = 14.sp, color = palette.textSecondary)
-        }
-    }
-
-    IosSettingsSection(title = "法律与声明") {
-        IosNavigationRow(
+    IosGroupedCard {
+        IosSettingsBadgeRow(
+            icon = IosIcons.ArrowDownCircle,
+            badgeColor = Color(0xFF007AFF),
+            title = if (state.isCheckingUpdate) "正在检查更新…" else "检查更新",
+            value = "v${BuildConfig.VERSION_NAME}",
+            badgeCount = if (state.availableUpdate != null) 1 else 0,
+            onClick = { viewModel.checkForUpdate(silent = false) }
+        )
+        IosInsetDivider()
+        IosSettingsBadgeRow(
+            icon = IosIcons.Paperplane,
+            badgeColor = Color(0xFF34C759),
+            title = "问题反馈",
+            onClick = onOpenFeedback
+        )
+        IosInsetDivider()
+        IosSettingsBadgeRow(
+            icon = IosIcons.CupAndSaucer,
+            badgeColor = Color(0xFFFF9500),
+            title = "请一杯咖啡",
+            onClick = { showCoffeeSheet = true }
+        )
+        IosInsetDivider()
+        IosSettingsBadgeRow(
             icon = IosIcons.DocText,
+            badgeColor = Color(0xFF8E8E93),
             title = "免责声明",
-            subtitle = "非官方第三方工具定位、数据准确性与本地隐私说明",
             onClick = onOpenDisclaimer
         )
     }
 
-    IosSettingsSection(title = "网络同步诊断日志（已自动脱敏）") {
-        Text(
-            text = "仅记录请求路径、HTTP 状态码、302 跳转与 Cookie 名称，绝不包含密码、手机号或凭证值，可用于排查外网 WebVPN 或短信登录问题。",
-            fontSize = 12.sp,
-            color = palette.textSecondary
+    if (showCoffeeSheet) {
+        SponsorCoffeeBottomSheet(
+            onDismiss = { showCoffeeSheet = false }
         )
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilledTonalButton(
-                onClick = {
-                    val report = "$diagSummary\n\n--- 同步诊断日志 ---\n${SyncDiagnosticLog.exportText()}"
-                    clipboard.setText(AnnotatedString(report))
-                    Toast.makeText(context, "已复制脱敏诊断日志到剪贴板", Toast.LENGTH_SHORT).show()
-                },
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(IosIcons.DocOnDoc, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("复制诊断日志")
-            }
-            OutlinedButton(
-                onClick = {
-                    SyncDiagnosticLog.clear()
-                    Toast.makeText(context, "已清空诊断日志", Toast.LENGTH_SHORT).show()
-                }
-            ) {
-                Text("清空")
-            }
-        }
     }
+}
 
-    IosSettingsSection(title = "邮件问题反馈") {
-        Text(
-            text = "收件箱：$FEEDBACK_EMAIL\n发送时自动附带设备与版本信息（不含账号与私人课表）。",
-            fontSize = 12.sp,
-            color = palette.textSecondary
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        IosPillTextField(
-            value = feedbackDesc,
-            onValueChange = { feedbackDesc = it },
-            placeholder = "请简述你遇到的问题或改进建议…",
-            singleLine = false,
-            minLines = 3
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SponsorCoffeeBottomSheet(
+    onDismiss: () -> Unit
+) {
+    val palette = LocalGlassPalette.current
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var channel by remember { mutableIntStateOf(0) } // 0 = WeChat, 1 = Alipay
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = palette.solidCard
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            OutlinedButton(
-                onClick = {
-                    clipboard.setText(AnnotatedString(FEEDBACK_EMAIL))
-                    Toast.makeText(context, "已复制邮箱：$FEEDBACK_EMAIL", Toast.LENGTH_SHORT).show()
-                },
-                modifier = Modifier.weight(1f)
+            Text(
+                text = "请一杯咖啡",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.textPrimary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "感谢喜欢 Drift，如果它帮到了你，欢迎请作者喝一杯咖啡。",
+                fontSize = 13.sp,
+                color = palette.textSecondary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // WeChat / Alipay switcher
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (palette.isDark) Color(0x1EFFFFFF) else Color(0x0F000000))
+                    .padding(3.dp)
             ) {
-                Text("复制邮箱地址")
+                listOf("微信赞赏", "支付宝").forEachIndexed { idx, label ->
+                    val active = channel == idx
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) palette.solidCard else Color.Transparent)
+                            .clickable { channel = idx }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (active) palette.textPrimary else palette.textSecondary
+                        )
+                    }
+                }
             }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            val qrRes = if (channel == 0) R.drawable.ic_sponsor_wechat else R.drawable.ic_sponsor_alipay
+            Image(
+                painter = painterResource(id = qrRes),
+                contentDescription = if (channel == 0) "微信赞赏码" else "支付宝赞赏码",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(240.dp)
+                    .clip(RoundedCornerShape(16.dp))
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
             Button(
                 onClick = {
-                    val sent = openEmailFeedback(context, feedbackDesc.trim(), diagSummary)
-                    if (!sent) {
-                        Toast.makeText(context, "未检测到邮件应用，可复制邮箱手动发送", Toast.LENGTH_LONG).show()
-                    }
+                    val saved = saveDrawableToGallery(
+                        context = context,
+                        drawableRes = qrRes,
+                        displayName = if (channel == 0) "Drift_WeChat_Sponsor.jpg" else "Drift_Alipay_Sponsor.jpg"
+                    )
+                    Toast.makeText(
+                        context,
+                        if (saved) "已保存到相册，打开微信/支付宝扫一扫相册即可" else "保存失败，请直接截图保存",
+                        Toast.LENGTH_LONG
+                    ).show()
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+                shape = RoundedCornerShape(12.dp)
             ) {
-                Icon(IosIcons.Paperplane, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("发送邮件反馈")
+                Text("保存赞赏码到相册", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
 }
 
+private fun saveDrawableToGallery(context: Context, drawableRes: Int, displayName: String): Boolean {
+    return runCatching {
+        val bmp = BitmapFactory.decodeResource(context.resources, drawableRes) ?: return false
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Drift")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        resolver.openOutputStream(uri)?.use { out ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+        true
+    }.getOrDefault(false)
+}
+
+@Composable
+private fun FeedbackSettingsContent() {
+    val palette = LocalGlassPalette.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val diagSummary = remember { buildDeviceDiagnostics() }
+
+    val categories = listOf("Bug 反馈", "功能建议", "课表适配")
+    var selectedCategory by remember { mutableIntStateOf(0) }
+    var feedbackDesc by remember { mutableStateOf("") }
+    var includeDiagnostics by remember { mutableStateOf(true) }
+    var mailFallbackVisible by remember { mutableStateOf(false) }
+
+    fun buildFullReportText(): String = buildString {
+        appendLine("【反馈类型】${categories[selectedCategory]}")
+        appendLine("【问题描述】")
+        appendLine(feedbackDesc.trim().ifBlank { "（请在此补充问题描述）" })
+        if (includeDiagnostics) {
+            appendLine()
+            appendLine("【设备与版本信息（已脱敏）】")
+            appendLine(diagSummary)
+            val recentLogs = SyncDiagnosticLog.exportText()
+                .lineSequence()
+                .toList()
+                .takeLast(20)
+                .joinToString("\n")
+            if (recentLogs.isNotBlank()) {
+                appendLine()
+                appendLine("【最近同步诊断日志】")
+                append(recentLogs)
+            }
+        }
+    }
+
+    IosSettingsSection(title = "反馈分类") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (palette.isDark) Color(0x1EFFFFFF) else Color(0x0F000000))
+                .padding(3.dp)
+        ) {
+            categories.forEachIndexed { idx, label ->
+                val active = selectedCategory == idx
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (active) palette.solidCard else Color.Transparent)
+                        .clickable { selectedCategory = idx }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (active) palette.textPrimary else palette.textSecondary
+                    )
+                }
+            }
+        }
+    }
+
+    IosSettingsSection(title = "问题描述") {
+        IosPillTextField(
+            value = feedbackDesc,
+            onValueChange = { feedbackDesc = it },
+            placeholder = "请描述你遇到的问题、复现步骤或功能建议…",
+            singleLine = false,
+            minLines = 4
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "附带脱敏诊断信息",
+                    fontSize = 14.sp,
+                    color = palette.textPrimary
+                )
+                Text(
+                    text = "包含版本号、Android 版本与机型，绝不含学号/密码/Token",
+                    fontSize = 11.sp,
+                    color = palette.textSecondary
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            IosSwitch(
+                checked = includeDiagnostics,
+                onCheckedChange = { includeDiagnostics = it }
+            )
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        Button(
+            onClick = {
+                val subject = "[${categories[selectedCategory]}] Drift v${BuildConfig.VERSION_NAME} 反馈"
+                val body = buildFullReportText()
+                val sent = openEmailFeedbackCustom(context, subject, body)
+                if (!sent) {
+                    mailFallbackVisible = true
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(46.dp),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Icon(IosIcons.Paperplane, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("通过邮件发送反馈", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        }
+
+        if (mailFallbackVisible) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (palette.isDark) Color(0x1EFFFFFF) else Color(0x0D000000))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "未检测到可用的邮箱客户端，可一键复制反馈内容与邮箱地址后自行发送至 $FEEDBACK_EMAIL。",
+                    fontSize = 12.sp,
+                    color = palette.textSecondary
+                )
+                FilledTonalButton(
+                    onClick = {
+                        val combined = "收件箱：$FEEDBACK_EMAIL\n\n${buildFullReportText()}"
+                        clipboard.setText(AnnotatedString(combined))
+                        Toast.makeText(context, "已复制反馈内容与邮箱地址", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(IosIcons.DocOnDoc, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("一键复制反馈内容与邮箱地址")
+                }
+            }
+        }
+    }
+}
+
+private fun openEmailFeedbackCustom(context: Context, subject: String, bodyText: String): Boolean {
+    val mailtoUri = Uri.parse(
+        "mailto:$FEEDBACK_EMAIL?subject=${Uri.encode(subject)}&body=${Uri.encode(bodyText)}"
+    )
+    val intent = Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
+        putExtra(Intent.EXTRA_EMAIL, arrayOf(FEEDBACK_EMAIL))
+        putExtra(Intent.EXTRA_SUBJECT, subject)
+        putExtra(Intent.EXTRA_TEXT, bodyText)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (intent.resolveActivity(context.packageManager) == null) return false
+    return runCatching {
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+}
+
 @Composable
 private fun DisclaimerSettingsContent() {
     val palette = LocalGlassPalette.current
-    SettingsSubPageIntroCard(
-        icon = IosIcons.DocText,
-        badgeColor = palette.accent,
-        title = "免责声明与隐私说明",
-        description = "请仔细阅读以下条款，保障你的使用知情权与数据安全。"
-    )
-    IosSettingsSection(title = "完整声明条款") {
+    IosSettingsSection(title = "免责声明与隐私说明") {
         Text(
             text = "1. 非官方第三方工具\n" +
                 "Drift 为在校学生独立开发的非盈利个人辅助工具，与韩山师范学院官方及教务处、后勤集团、现代教育技术中心无任何隶属、授权或合作关系。\n\n" +

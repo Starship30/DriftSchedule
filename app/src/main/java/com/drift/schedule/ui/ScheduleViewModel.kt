@@ -12,7 +12,9 @@ import com.drift.schedule.automation.ClassAutomationManager
 import com.drift.schedule.automation.FloatingNotificationOverlay
 import com.drift.schedule.data.AccountCredentials
 import com.drift.schedule.data.AppPreferences
+import com.drift.schedule.data.AppUpdater
 import com.drift.schedule.data.CachedSchedule
+import com.drift.schedule.data.UpdateManifest
 import com.drift.schedule.data.CourseEvent
 import com.drift.schedule.data.CourseNoteRepository
 import com.drift.schedule.data.CourseNotesSnapshot
@@ -108,6 +110,13 @@ data class ScheduleUiState(
     val syncProgress: String = "",
     val isSendingSms: Boolean = false,
     val smsCooldownSeconds: Int = 0,
+    val availableUpdate: UpdateManifest? = null,
+    val showUpdateDialog: Boolean = false,
+    val isCheckingUpdate: Boolean = false,
+    val isDownloadingUpdate: Boolean = false,
+    val updateDownloadProgress: Int = 0,
+    val downloadedUpdateApkPath: String? = null,
+    val updateError: String? = null,
     val snackbarMessage: String? = null
 )
 
@@ -235,33 +244,146 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         val cleanRoomId = roomId.trim()
         appPreferences.customDormLabel = cleanLabel
         appPreferences.selectedDormRoomId = cleanRoomId
+        val clearedUtility = utilityRepository.clearMetersAndHistory()
         _uiState.update {
             it.copy(
+                utility = clearedUtility,
                 customDormLabel = cleanLabel,
                 selectedDormRoomId = cleanRoomId,
-                snackbarMessage = if (cleanLabel.isNotBlank()) "已保存宿舍：$cleanLabel" else "已更新宿舍设置"
+                snackbarMessage = if (cleanLabel.isNotBlank()) "已切换宿舍：$cleanLabel，正在查询余额…" else "已更新宿舍设置"
             )
         }
-        if (cleanRoomId.isNotBlank()) {
-            refreshUtilityBalances(silent = true)
-        } else {
-            viewModelScope.launch {
-                WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
-            }
-        }
+        refreshUtilityBalances(silent = false)
     }
 
     fun clearDormSelection() {
         appPreferences.customDormLabel = ""
         appPreferences.selectedDormRoomId = ""
+        val clearedUtility = utilityRepository.clearMetersAndHistory()
         _uiState.update {
             it.copy(
+                utility = clearedUtility,
                 customDormLabel = "",
                 selectedDormRoomId = "",
-                snackbarMessage = "已恢复自动识别宿舍"
+                snackbarMessage = "已恢复自动识别宿舍，正在刷新…"
             )
         }
-        refreshUtilityBalances(silent = true)
+        refreshUtilityBalances(silent = false)
+    }
+
+    fun initStartupUpdateCheck() {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            AppUpdater.cleanupOldUpdates(app)
+        }
+        checkForUpdate(silent = true)
+    }
+
+    fun checkForUpdate(silent: Boolean = false) {
+        if (_uiState.value.isCheckingUpdate) return
+        viewModelScope.launch {
+            if (!silent) {
+                _uiState.update { it.copy(isCheckingUpdate = true, updateError = null) }
+            }
+            val result = AppUpdater.checkForUpdate()
+            result.onSuccess { manifest ->
+                if (manifest != null) {
+                    val ignored = !manifest.isForced && appPreferences.ignoredUpdateVersionCode == manifest.versionCode
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = manifest,
+                            showUpdateDialog = if (silent) !ignored else true,
+                            updateError = null
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = null,
+                            showUpdateDialog = false,
+                            snackbarMessage = if (silent) it.snackbarMessage else "当前已是最新版本"
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCheckingUpdate = false,
+                        snackbarMessage = if (silent) it.snackbarMessage else (err.message ?: "检查更新失败，请稍后重试")
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadUpdate() {
+        val manifest = _uiState.value.availableUpdate ?: return
+        if (_uiState.value.isDownloadingUpdate) return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isDownloadingUpdate = true,
+                    updateDownloadProgress = 0,
+                    updateError = null,
+                    downloadedUpdateApkPath = null
+                )
+            }
+            val result = AppUpdater.downloadAndVerify(app, manifest) { pct ->
+                _uiState.update { it.copy(updateDownloadProgress = pct) }
+            }
+            result.onSuccess { apkFile ->
+                _uiState.update {
+                    it.copy(
+                        isDownloadingUpdate = false,
+                        updateDownloadProgress = 100,
+                        downloadedUpdateApkPath = apkFile.absolutePath,
+                        updateError = null
+                    )
+                }
+                if (AppUpdater.canRequestPackageInstalls(app)) {
+                    AppUpdater.installApk(app, apkFile)
+                } else {
+                    AppUpdater.openInstallPermissionSettings(app)
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isDownloadingUpdate = false,
+                        updateError = err.message ?: "下载或校验失败"
+                    )
+                }
+            }
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val path = _uiState.value.downloadedUpdateApkPath ?: return
+        val apkFile = File(path)
+        if (!apkFile.exists()) {
+            _uiState.update { it.copy(downloadedUpdateApkPath = null, updateError = "安装包已失效，请重新下载") }
+            return
+        }
+        val app = getApplication<Application>()
+        if (AppUpdater.canRequestPackageInstalls(app)) {
+            AppUpdater.installApk(app, apkFile)
+        } else {
+            AppUpdater.openInstallPermissionSettings(app)
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (_uiState.value.availableUpdate?.isForced == true) return
+        _uiState.update { it.copy(showUpdateDialog = false) }
+    }
+
+    fun ignoreCurrentUpdate() {
+        val manifest = _uiState.value.availableUpdate ?: return
+        if (manifest.isForced) return
+        appPreferences.ignoredUpdateVersionCode = manifest.versionCode
+        _uiState.update { it.copy(showUpdateDialog = false) }
     }
 
     fun clearAccountAvatar() {

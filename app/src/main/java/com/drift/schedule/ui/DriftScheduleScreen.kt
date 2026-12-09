@@ -69,7 +69,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -133,6 +135,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.drift.schedule.MainActivity
+import com.drift.schedule.data.AppUpdater
 import com.drift.schedule.data.CourseEvent
 import com.drift.schedule.data.CourseNotesSnapshot
 import com.drift.schedule.data.NoteScope
@@ -221,6 +224,101 @@ fun DriftScheduleScreen(
             // Silent foreground startup sync (>20 min cooldown, never blocks local cache)
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         viewModel.triggerSilentStartupSyncIfNeeded()
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.initStartupUpdateCheck()
+    }
+
+    // In-App Auto-Update Dialog
+    val updateManifest = state.availableUpdate
+    if (state.showUpdateDialog && updateManifest != null) {
+        val ctx = LocalContext.current
+        AlertDialog(
+            onDismissRequest = {
+                if (!updateManifest.isForced && !state.isDownloadingUpdate) {
+                    viewModel.dismissUpdateDialog()
+                }
+            },
+            containerColor = palette.solidCard,
+            title = {
+                Text(
+                    text = if (updateManifest.isForced) "发现重要更新 v${updateManifest.versionName}" else "发现新版本 v${updateManifest.versionName}",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp,
+                    color = palette.textPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (updateManifest.changelog.isNotBlank()) {
+                        Text(
+                            text = updateManifest.changelog,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            color = palette.textSecondary
+                        )
+                    }
+                    if (state.isDownloadingUpdate) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LinearProgressIndicator(
+                                progress = { (state.updateDownloadProgress / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = "正在下载并校验安装包… ${state.updateDownloadProgress}%",
+                                fontSize = 12.sp,
+                                color = palette.accent
+                            )
+                        }
+                    }
+                    if (!state.updateError.isNullOrBlank()) {
+                        Text(
+                            text = state.updateError,
+                            fontSize = 12.sp,
+                            color = palette.danger
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                when {
+                    state.isDownloadingUpdate -> {}
+                    !state.downloadedUpdateApkPath.isNullOrBlank() -> {
+                        Button(onClick = { viewModel.installDownloadedUpdate() }) {
+                            Text("立即安装")
+                        }
+                    }
+                    !state.updateError.isNullOrBlank() -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(onClick = { AppUpdater.openOfficialWebsite(ctx) }) {
+                                Text("前往官网下载")
+                            }
+                            Button(onClick = { viewModel.downloadUpdate() }) {
+                                Text("重试")
+                            }
+                        }
+                    }
+                    else -> {
+                        Button(onClick = { viewModel.downloadUpdate() }) {
+                            Text("立即更新")
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                if (!updateManifest.isForced && !state.isDownloadingUpdate) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { viewModel.ignoreCurrentUpdate() }) {
+                            Text("忽略此版本", color = palette.textSecondary)
+                        }
+                        TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                            Text("稍后", color = palette.textSecondary)
+                        }
+                    }
+                }
+            }
+        )
     }
 
     if (!state.disclaimerAccepted) {
@@ -978,51 +1076,47 @@ private fun ScheduleMainPage(
 
             // === Course Content Area ===
             if (state.isWeekGridView) {
+                // Single-screen unified Week Grid (NO vertical scroll — dynamically scales slotHeight to fit all sections)
                 HorizontalPager(
                     state = weekPagerState,
                     userScrollEnabled = !isDraggingCourse,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
+                        .padding(
+                            start = 6.dp,
+                            end = 6.dp,
+                            top = 4.dp,
+                            bottom = bottomContentPadding - 8.dp
+                        )
                 ) { page ->
                     val pageWeek = page + 1
                     val pageMonday = schedule.semesterStart.plusWeeks(page.toLong())
                     val pageDays = remember(pageMonday) { (0L..6L).map { pageMonday.plusDays(it) } }
 
-                    LazyColumn(
+                    WeekGridScheduleCard(
+                        schedule = schedule,
+                        weekDays = pageDays,
+                        today = today,
+                        colorTheme = state.courseColorTheme,
+                        liquidGlassEnabled = state.liquidGlassEnabled,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 8.dp,
-                            end = 8.dp,
-                            top = 8.dp,
-                            bottom = bottomContentPadding + 16.dp
-                        )
-                    ) {
-                        item {
-                            WeekGridScheduleCard(
-                                schedule = schedule,
-                                weekDays = pageDays,
-                                today = today,
-                                colorTheme = state.courseColorTheme,
-                                liquidGlassEnabled = state.liquidGlassEnabled,
-                                onCourseClick = { editingNoteEvent = it },
-                                onDragStateChanged = { isDraggingCourse = it },
-                                onCourseDropped = { event, targetDay, targetStart, targetEnd ->
-                                    pendingDragMove = PendingDragReschedule(
-                                        event = event,
-                                        week = pageWeek,
-                                        targetDay = targetDay,
-                                        targetStart = targetStart,
-                                        targetEnd = targetEnd
-                                    )
-                                },
-                                onEmptyCellLongPress = { weekday, section ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    addingCustomSlot = Triple(weekday, section, pageWeek)
-                                }
+                        onCourseClick = { editingNoteEvent = it },
+                        onDragStateChanged = { isDraggingCourse = it },
+                        onCourseDropped = { event, targetDay, targetStart, targetEnd ->
+                            pendingDragMove = PendingDragReschedule(
+                                event = event,
+                                week = pageWeek,
+                                targetDay = targetDay,
+                                targetStart = targetStart,
+                                targetEnd = targetEnd
                             )
+                        },
+                        onEmptyCellLongPress = { weekday, section ->
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            addingCustomSlot = Triple(weekday, section, pageWeek)
                         }
-                    }
+                    )
                 }
             } else {
                 val targetDayCourses = remember(schedule, state.selectedDate) { schedule.eventsOn(state.selectedDate) }
@@ -2008,6 +2102,7 @@ private fun WeekGridScheduleCard(
     today: LocalDate,
     colorTheme: CourseColorTheme,
     liquidGlassEnabled: Boolean,
+    modifier: Modifier = Modifier,
     onCourseClick: (CourseEvent) -> Unit,
     onDragStateChanged: (Boolean) -> Unit = {},
     onCourseDropped: (CourseEvent, Int, Int, Int) -> Unit = { _, _, _, _ -> },
@@ -2020,11 +2115,9 @@ private fun WeekGridScheduleCard(
         weekDays.map { schedule.eventsOn(it) }
     }
     val maxSection = remember(dayEvents) {
-        maxOf(10, dayEvents.flatten().maxOfOrNull { it.endSection } ?: 10).coerceAtMost(14)
+        maxOf(11, dayEvents.flatten().maxOfOrNull { it.endSection } ?: 11).coerceAtMost(12)
     }
-    val slotHeight = 56.dp
-    val slotHeightPx = with(density) { slotHeight.toPx() }
-    val leftAxisWidth = 34.dp
+    val leftAxisWidth = 30.dp
     val leftAxisWidthPx = with(density) { leftAxisWidth.toPx() }
 
     // Drag-to-reschedule state
@@ -2036,13 +2129,13 @@ private fun WeekGridScheduleCard(
     var dragTargetStartSec by remember { mutableIntStateOf(1) }
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 2.dp, bottom = 12.dp)
+        modifier = modifier.fillMaxSize()
     ) {
         // Lightweight Column Headers (Mon..Sun)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Spacer(modifier = Modifier.width(leftAxisWidth))
@@ -2055,13 +2148,13 @@ private fun WeekGridScheduleCard(
                     Text(
                         text = weekdayChinese(day.dayOfWeek),
                         color = if (isToday) palette.accent else palette.textSecondary,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Medium
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(1.dp))
                     Box(
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(20.dp)
                             .clip(CircleShape)
                             .background(if (isToday) palette.accent else Color.Transparent),
                         contentAlignment = Alignment.Center
@@ -2069,7 +2162,7 @@ private fun WeekGridScheduleCard(
                         Text(
                             text = day.dayOfMonth.toString(),
                             color = if (isToday) Color.White else palette.textPrimary,
-                            fontSize = 11.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium
                         )
                     }
@@ -2077,18 +2170,22 @@ private fun WeekGridScheduleCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(4.dp))
         HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
 
-        val totalHeight = slotHeight * maxSection
+        // Single-screen dynamic-height grid body: divides remaining screen height evenly across maxSection
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(totalHeight)
+                .weight(1f)
         ) {
-            val totalGridWidthPx = with(density) { maxWidth.toPx() }
+            val totalGridWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+            val totalGridHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+            val slotHeight = maxHeight / maxSection
+            val slotHeightPx = totalGridHeightPx / maxSection.toFloat()
             val colWidthPx = ((totalGridWidthPx - leftAxisWidthPx) / 7f).coerceAtLeast(1f)
             val colWidthDp = with(density) { colWidthPx.toDp() }
+            val isTight = slotHeight < 42.dp
 
             // Background 0.5dp hairline period dividers
             Column(modifier = Modifier.fillMaxSize()) {
@@ -2116,7 +2213,7 @@ private fun WeekGridScheduleCard(
                 Column(
                     modifier = Modifier
                         .width(leftAxisWidth)
-                        .height(totalHeight)
+                        .fillMaxHeight()
                 ) {
                     for (p in 1..maxSection) {
                         val pt = schedule.periods[p] ?: DEFAULT_COLLEGE_PERIODS[p]
@@ -2130,25 +2227,27 @@ private fun WeekGridScheduleCard(
                             Text(
                                 text = p.toString(),
                                 color = palette.textPrimary,
-                                fontSize = 10.sp,
+                                fontSize = if (isTight) 9.5.sp else 10.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                lineHeight = 11.sp
+                                lineHeight = 10.sp
                             )
                             if (pt != null && pt.startMinutes >= 0) {
                                 Text(
                                     text = formatMinutes(pt.startMinutes),
                                     color = palette.textTertiary,
-                                    fontSize = 7.5.sp,
-                                    lineHeight = 9.sp,
+                                    fontSize = 7.sp,
+                                    lineHeight = 8.sp,
                                     maxLines = 1
                                 )
-                                Text(
-                                    text = formatMinutes(pt.endMinutes),
-                                    color = palette.textTertiary.copy(alpha = 0.72f),
-                                    fontSize = 7.5.sp,
-                                    lineHeight = 9.sp,
-                                    maxLines = 1
-                                )
+                                if (!isTight) {
+                                    Text(
+                                        text = formatMinutes(pt.endMinutes),
+                                        color = palette.textTertiary.copy(alpha = 0.72f),
+                                        fontSize = 7.sp,
+                                        lineHeight = 8.sp,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }
@@ -2159,8 +2258,8 @@ private fun WeekGridScheduleCard(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(totalHeight)
-                            .pointerInput(colIndex, maxSection) {
+                            .fillMaxHeight()
+                            .pointerInput(colIndex, maxSection, slotHeightPx) {
                                 detectTapGestures(
                                     onLongPress = { offset ->
                                         val sec = ((offset.y / slotHeightPx).toInt() + 1).coerceIn(1, maxSection)
@@ -2192,7 +2291,7 @@ private fun WeekGridScheduleCard(
                                 lerp(accent, Color.Black, 0.38f)
                             }
                             val roomTextColor = titleTextColor.copy(alpha = 0.78f)
-                            val shape = RoundedCornerShape(8.dp)
+                            val shape = RoundedCornerShape(7.dp)
                             val isBeingDragged = draggingEvent == event
 
                             Row(
@@ -2200,7 +2299,7 @@ private fun WeekGridScheduleCard(
                                     .offset(y = topOffset)
                                     .fillMaxWidth()
                                     .height(blockHeight)
-                                    .padding(horizontal = 1.5.dp, vertical = 1.5.dp)
+                                    .padding(horizontal = 1.dp, vertical = 1.dp)
                                     .graphicsLayer { alpha = if (isBeingDragged) 0.25f else 1f }
                                     .clip(shape)
                                     .background(fill)
@@ -2250,34 +2349,34 @@ private fun WeekGridScheduleCard(
                                             }
                                         )
                                     }
-                                    .padding(start = 2.dp, end = 3.dp, top = 3.dp, bottom = 3.dp)
+                                    .padding(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 2.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .width(3.dp)
+                                        .width(2.5.dp)
                                         .fillMaxHeight()
                                         .clip(RoundedCornerShape(99.dp))
                                         .background(accent)
                                 )
-                                Spacer(modifier = Modifier.width(3.dp))
+                                Spacer(modifier = Modifier.width(2.5.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = event.title,
                                         color = titleTextColor,
-                                        fontSize = 10.sp,
-                                        lineHeight = 12.sp,
+                                        fontSize = if (isTight) 9.sp else 10.sp,
+                                        lineHeight = if (isTight) 10.5.sp else 11.5.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        maxLines = if (span >= 2) 3 else 2,
+                                        maxLines = if (span >= 2) (if (isTight) 2 else 3) else 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     if (event.room.isNotBlank() && span >= 2) {
-                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Spacer(modifier = Modifier.height(1.dp))
                                         Text(
                                             text = event.room,
                                             color = roomTextColor,
-                                            fontSize = 8.sp,
-                                            lineHeight = 10.sp,
-                                            maxLines = 2,
+                                            fontSize = if (isTight) 7.5.sp else 8.sp,
+                                            lineHeight = 9.sp,
+                                            maxLines = if (span >= 3) 2 else 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }

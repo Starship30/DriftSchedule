@@ -922,4 +922,35 @@ object IosIcons {
             }
         }
     }
+
+    /** SF `cup.and.saucer.fill` */
+    val CupAndSaucer: ImageVector by lazy {
+        sfIcon("IosCupAndSaucer") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(5f, 8.5f)
+                lineTo(16.5f, 8.5f)
+                lineTo(15.8f, 14.8f)
+                curveTo(15.6f, 16.5f, 14.2f, 17.5f, 12.5f, 17.5f)
+                lineTo(9f, 17.5f)
+                curveTo(7.3f, 17.5f, 5.9f, 16.5f, 5.7f, 14.8f)
+                close()
+                moveTo(16.4f, 10f)
+                lineTo(18.2f, 10f)
+                curveTo(19.4f, 10f, 20.2f, 10.8f, 20.2f, 12f)
+                curveTo(20.2f, 13.2f, 19.4f, 14f, 18.2f, 14f)
+                lineTo(16f, 14f)
+                moveTo(4f, 20f)
+                lineTo(18f, 20f)
+                moveTo(9f, 5.5f)
+                lineTo(9f, 4f)
+                moveTo(12.5f, 5.5f)
+                lineTo(12.5f, 4f)
+            }
+        }
+    }
 }
