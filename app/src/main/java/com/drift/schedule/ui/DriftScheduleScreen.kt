@@ -236,7 +236,7 @@ fun DriftScheduleScreen(
         val ctx = LocalContext.current
         AlertDialog(
             onDismissRequest = {
-                if (!updateManifest.isForced && !state.isDownloadingUpdate) {
+                if (!state.isDownloadingUpdate) {
                     viewModel.dismissUpdateDialog()
                 }
             },
@@ -308,13 +308,15 @@ fun DriftScheduleScreen(
                 }
             },
             dismissButton = {
-                if (!updateManifest.isForced && !state.isDownloadingUpdate) {
+                if (!state.isDownloadingUpdate) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { viewModel.ignoreCurrentUpdate() }) {
-                            Text("忽略此版本", color = palette.textSecondary)
+                        if (!updateManifest.isForced) {
+                            TextButton(onClick = { viewModel.ignoreCurrentUpdate() }) {
+                                Text("忽略此版本", color = palette.textSecondary)
+                            }
                         }
                         TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
-                            Text("稍后", color = palette.textSecondary)
+                            Text("取消", color = palette.textSecondary)
                         }
                     }
                 }

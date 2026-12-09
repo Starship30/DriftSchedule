@@ -375,7 +375,6 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun dismissUpdateDialog() {
-        if (_uiState.value.availableUpdate?.isForced == true) return
         _uiState.update { it.copy(showUpdateDialog = false) }
     }
 
