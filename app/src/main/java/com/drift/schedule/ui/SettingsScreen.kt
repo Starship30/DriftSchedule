@@ -1482,6 +1482,36 @@ private fun PartnerSettingsContent(
     var serverUrlInput by remember(state.shareApiBaseUrl) { mutableStateOf(state.shareApiBaseUrl) }
     var showAdvancedServer by remember { mutableStateOf(false) }
 
+    IosSettingsSection(title = "分享模式") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (palette.isDark) Color(0x1EFFFFFF) else Color(0x0F000000))
+                .padding(3.dp)
+        ) {
+            listOf(true to "双向共享", false to "单向分享").forEach { (isBidi, label) ->
+                val active = state.partnerBidirectionalShare == isBidi
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (active) palette.solidCard else Color.Transparent)
+                        .clickable { viewModel.setPartnerBidirectionalShare(isBidi) }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (active) palette.textPrimary else palette.textSecondary
+                    )
+                }
+            }
+        }
+    }
+
     IosSettingsSection(title = "共享我的课表") {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1671,7 +1701,7 @@ private fun PartnerSettingsContent(
             IosPillTextField(
                 value = serverUrlInput,
                 onValueChange = { serverUrlInput = it },
-                placeholder = "https://starbase401.top/api/drift/sync",
+                placeholder = "https://starbase401.top/api/drift",
                 singleLine = true
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -2356,6 +2386,21 @@ private fun AboutSettingsContent(
             badgeColor = Color(0xFFFF9500),
             title = "请一杯咖啡",
             onClick = { showCoffeeSheet = true }
+        )
+        IosInsetDivider()
+        IosSettingsBadgeRow(
+            icon = IosIcons.Link,
+            badgeColor = Color(0xFF5856D6),
+            title = "开源地址",
+            value = "GitHub",
+            onClick = {
+                runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Starship30/DriftSchedule")).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                }
+            }
         )
         IosInsetDivider()
         IosSettingsBadgeRow(

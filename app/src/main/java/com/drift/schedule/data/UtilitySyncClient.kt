@@ -180,18 +180,41 @@ class UtilitySyncClient(
                 .put("floor", floor)
                 .put("isHaveAir", true)
                 .toString()
-            val raw = postZhnyJson("/cpp/roomTransferApply/getAllRoomInfoByBuildingIdAndBAreaAndFloor", body, scaToken, useWebVpn)
-            val json = JSONObject(raw)
-            if (json.optInt("errcode", 0) != 1) throw IllegalStateException(json.optString("errmsg", "获取宿舍失败"))
-            val arr = json.optJSONArray("value") ?: JSONArray()
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val id = o.opt("room_id")?.toString().orEmpty().trim()
-                    val name = o.optString("room_name", "").trim()
-                    if (id.isNotEmpty() && name.isNotEmpty()) add(id to name)
+
+            val merged = linkedMapOf<String, String>()
+            var lastError: String? = null
+
+            // Query both pay-room endpoint (includes AC rooms when available) and roomTransferApply endpoint
+            val endpoints = listOf(
+                "/se/baseInfo/getAllPayRoomInfoByBuildingIdAndBAreaAndFloor",
+                "/cpp/roomTransferApply/getAllRoomInfoByBuildingIdAndBAreaAndFloor"
+            )
+            for (ep in endpoints) {
+                runCatching {
+                    val raw = postZhnyJson(ep, body, scaToken, useWebVpn)
+                    val json = JSONObject(raw)
+                    if (json.optInt("errcode", 0) == 1) {
+                        val arr = json.optJSONArray("value") ?: json.optJSONArray("data") ?: JSONArray()
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val id = (o.opt("room_id") ?: o.opt("roomId"))?.toString().orEmpty().trim()
+                            val name = o.optString("room_name", "")
+                                .ifBlank { o.optString("roomName", "") }
+                                .trim()
+                            if (id.isNotEmpty() && id != "null" && name.isNotEmpty()) {
+                                merged[id] = name
+                            }
+                        }
+                    } else {
+                        lastError = json.optString("errmsg", "获取宿舍失败")
+                    }
                 }
             }
+
+            if (merged.isEmpty()) {
+                throw IllegalStateException(lastError ?: "获取宿舍失败")
+            }
+            merged.entries.map { it.key to it.value }
         }
     }
 

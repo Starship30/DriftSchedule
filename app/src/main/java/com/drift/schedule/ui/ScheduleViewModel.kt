@@ -101,6 +101,7 @@ data class ScheduleUiState(
     val hasPartnerSchedule: Boolean = false,
     val partnerSchedule: ParsedSchedule? = null,
     val partnerNickname: String = "搭",
+    val partnerBidirectionalShare: Boolean = true,
     val scheduleViewMode: String = "self", // "self" | "overlay" | "partner"
     val widget2x2Source: String = ScheduleRepository.SOURCE_SELF,
     val widget4x2Source: String = ScheduleRepository.SOURCE_SELF,
@@ -182,6 +183,7 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             hasPartnerSchedule = repository.hasPartnerSchedule(),
             partnerSchedule = repository.loadPartnerScheduleOrNull(),
             partnerNickname = appPreferences.partnerNickname,
+            partnerBidirectionalShare = appPreferences.partnerBidirectionalShare,
             scheduleViewMode = if (repository.hasPartnerSchedule()) appPreferences.scheduleViewMode else "self",
             hasCustomWidgetBg = WidgetBackgroundStore.hasCustomBackground(application),
             widgetBgDimAlpha = appPreferences.widgetBgDimAlpha,
@@ -453,11 +455,12 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { it.copy(snackbarMessage = "中转服务器地址必须以 https:// 开头。") }
             return
         }
-        appPreferences.shareApiBaseUrl = trimmed
+        val normalized = ScheduleShareClient.resolveBaseUrl(trimmed)
+        appPreferences.shareApiBaseUrl = normalized
         _uiState.update {
             it.copy(
-                shareApiBaseUrl = trimmed,
-                snackbarMessage = if (trimmed.isEmpty()) "已清除自定义中转服务器地址。" else "已保存中转服务器地址。"
+                shareApiBaseUrl = normalized,
+                snackbarMessage = if (trimmed.isEmpty()) "已恢复默认中转服务器地址。" else "已保存中转服务器地址。"
             )
         }
     }
@@ -1321,6 +1324,16 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         val clean = name.trim().take(6).ifBlank { "搭" }
         appPreferences.partnerNickname = clean
         _uiState.update { it.copy(partnerNickname = clean) }
+    }
+
+    fun setPartnerBidirectionalShare(bidirectional: Boolean) {
+        appPreferences.partnerBidirectionalShare = bidirectional
+        _uiState.update { it.copy(partnerBidirectionalShare = bidirectional) }
+        if (bidirectional && !_uiState.value.autoShareMyScheduleEnabled) {
+            setAutoShareMyScheduleEnabled(true)
+        } else if (!bidirectional && _uiState.value.autoShareMyScheduleEnabled && _uiState.value.hasPartnerSchedule) {
+            setAutoShareMyScheduleEnabled(false)
+        }
     }
 
     fun acceptDisclaimer() {

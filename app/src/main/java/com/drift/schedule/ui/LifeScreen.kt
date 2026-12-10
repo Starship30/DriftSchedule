@@ -39,7 +39,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -305,8 +307,8 @@ fun LifeScreen(
                         )
                     }
 
-                    // Compact Campus Network Details Card
-                    if (netFee != null && (!netFee.usedFlowGbText.isNullOrBlank() || netFee.maxOnlineCount > 0)) {
+                    // Compact Campus Network Details Card (hidden when student has no paid campus net plan)
+                    if (netFee != null && !isUnpaidNet && (netFee.usedFlowGbText.isNotBlank() || netFee.maxOnlineCount > 0)) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -400,6 +402,7 @@ internal fun RealDormTreePickerDialog(
     onSelected: (label: String, roomIdsCsv: String) -> Unit
 ) {
     val palette = LocalGlassPalette.current
+    val scope = rememberCoroutineScope()
     var step by remember { mutableIntStateOf(0) } // 0=区域, 1=楼栋, 2=楼层, 3=宿舍
     var loading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -466,7 +469,10 @@ internal fun RealDormTreePickerDialog(
         0 -> areas
         1 -> buildings
         2 -> floors
-        else -> rooms.filterNot { it.second.endsWith("空调") }
+        else -> {
+            val nonAc = rooms.filterNot { it.second.contains("空调") }
+            if (nonAc.isNotEmpty()) nonAc else rooms
+        }
     }
 
     AlertDialog(
@@ -571,15 +577,47 @@ internal fun RealDormTreePickerDialog(
                                                             candDigits == digitsOnly
                                                         } else false
                                                     }
-                                                    val combinedIds = listOfNotNull(item.first, acPartner?.first)
-                                                        .distinct()
-                                                        .joinToString(",")
                                                     val fullLabel = listOfNotNull(
                                                         chosenArea?.second,
                                                         chosenBldg?.second,
                                                         baseName
                                                     ).joinToString(" · ")
-                                                    onSelected(fullLabel, combinedIds)
+                                                    if (acPartner != null) {
+                                                        val combinedIds = listOf(item.first, acPartner.first)
+                                                            .distinct()
+                                                            .joinToString(",")
+                                                        onSelected(fullLabel, combinedIds)
+                                                    } else {
+                                                        // Fallback: check if AC meters live in a sibling AC building (e.g. "南一C栋空调")
+                                                        val bldgName = chosenBldg?.second.orEmpty()
+                                                        val bldgBase = bldgName.replace("空调", "").trim()
+                                                        val acBldg = buildings.firstOrNull { b ->
+                                                            b.first != chosenBldg?.first &&
+                                                                b.second.contains("空调") &&
+                                                                (bldgBase.isEmpty() || b.second.contains(bldgBase))
+                                                        }
+                                                        val floorId = chosenFloor?.first
+                                                        if (acBldg != null && floorId != null) {
+                                                            loading = true
+                                                            scope.launch {
+                                                                val siblingRooms = viewModel.fetchDormRooms(acBldg.first, floorId).getOrDefault(emptyList())
+                                                                val sibMatch = siblingRooms.firstOrNull { cand ->
+                                                                    val cn = normalizeRoomBase(cand.second)
+                                                                    if (cn.equals(normBase, ignoreCase = true)) true
+                                                                    else if (digitsOnly.isNotEmpty()) {
+                                                                        Regex("\\d+").findAll(cn).joinToString("") { it.value } == digitsOnly
+                                                                    } else false
+                                                                }
+                                                                loading = false
+                                                                val combinedIds = listOfNotNull(item.first, sibMatch?.first)
+                                                                    .distinct()
+                                                                    .joinToString(",")
+                                                                onSelected(fullLabel, combinedIds)
+                                                            }
+                                                        } else {
+                                                            onSelected(fullLabel, item.first)
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }

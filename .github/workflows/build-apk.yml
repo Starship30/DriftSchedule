@@ -67,6 +67,9 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
+      - name: Test relay protocol and error handling
+        run: gradle testDebugUnitTest --tests com.drift.schedule.data.ScheduleShareClientTest --stacktrace
+
       - name: Build Release APK (R8 Optimized)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_env == 'both' || inputs.build_env == 'release' }}
         env:

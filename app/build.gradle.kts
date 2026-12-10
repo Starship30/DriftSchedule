@@ -16,7 +16,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = ciRunNumber
-        versionName = "1.1.$ciRunNumber"
+        versionName = "1.2.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -111,6 +111,9 @@ dependencies {
 
     // Encrypted credential storage
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

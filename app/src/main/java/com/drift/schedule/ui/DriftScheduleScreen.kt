@@ -1240,6 +1240,8 @@ private fun ScheduleMainPage(
                         today = today,
                         colorTheme = state.courseColorTheme,
                         liquidGlassEnabled = state.liquidGlassEnabled,
+                        partnerSchedule = if (overlayPartner) partnerSchedule else null,
+                        partnerInitial = partnerInitial,
                         modifier = Modifier.fillMaxSize(),
                         onCourseClick = { editingNoteEvent = it },
                         onDragStateChanged = { isDraggingCourse = it },
@@ -1299,7 +1301,7 @@ private fun ScheduleMainPage(
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (targetDayCourses.isEmpty()) {
+                    if (targetDayCourses.isEmpty() && partnerDayCourses.isEmpty()) {
                         item(key = "empty_day") {
                             Box(
                                 modifier = Modifier
@@ -1332,43 +1334,138 @@ private fun ScheduleMainPage(
                             }
                         }
                     } else {
-                        items(
-                            items = targetDayCourses,
-                            key = { "${it.rule.stableCourseKey}_${it.startSection}_${it.endSection}_${it.rule.overrideId ?: ""}" }
-                        ) { event ->
-                            val note = if (showingPartnerFull) null else state.notes.resolveFor(event)
-                            val partnerOverlayHint = remember(event, partnerDayCourses, partnerInitial) {
-                                if (partnerDayCourses.isEmpty()) return@remember null
-                                val overlapping = partnerDayCourses.firstOrNull { p ->
-                                    p.start.isBefore(event.end) && p.end.isAfter(event.start)
-                                } ?: return@remember null
-                                if (overlapping.title.trim().equals(event.title.trim(), ignoreCase = true)) {
-                                    "共同"
-                                } else {
-                                    val detail = overlapping.room.ifBlank {
-                                        "${overlapping.timeRangeLabel().substringAfter("-")}下课"
-                                    }
-                                    "$partnerInitial · $detail"
-                                }
+                        // In overlay mode, interleave own courses + partner-only courses (when self is free) chronologically
+                        val partnerOnlyCourses = if (overlayPartner) {
+                            partnerDayCourses.filter { p ->
+                                targetDayCourses.none { own -> p.start.isBefore(own.end) && p.end.isAfter(own.start) }
                             }
-                            IosCourseCard(
-                                event = event,
-                                note = note,
-                                colorTheme = state.courseColorTheme,
-                                isToday = isViewingToday,
-                                isFocus = event == focusEvent,
-                                now = now,
-                                liquidGlassEnabled = state.liquidGlassEnabled,
-                                hasWallpaper = mainBgBitmap != null,
-                                partnerOverlayHint = partnerOverlayHint,
-                                onClick = { if (!showingPartnerFull) editingNoteEvent = event },
-                                onLongClick = {
-                                    if (!showingPartnerFull) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        longPressedEvent = event
+                        } else emptyList()
+
+                        val mergedDayRows: List<Pair<CourseEvent, Boolean>> = remember(targetDayCourses, partnerOnlyCourses) {
+                            (targetDayCourses.map { it to false } + partnerOnlyCourses.map { it to true })
+                                .sortedBy { it.first.start }
+                        }
+
+                        items(
+                            items = mergedDayRows,
+                            key = { (ev, isPartnerOnly) ->
+                                "${if (isPartnerOnly) "p_" else "s_"}${ev.rule.stableCourseKey}_${ev.startSection}_${ev.endSection}_${ev.rule.overrideId ?: ""}"
+                            }
+                        ) { (event, isPartnerOnly) ->
+                            if (isPartnerOnly) {
+                                // Subtle teal-accented partner course card during self's free slot
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .iosCardSurface(
+                                            liquidGlassEnabled = state.liquidGlassEnabled,
+                                            highlighted = false,
+                                            cornerRadius = 16.dp,
+                                            hasWallpaper = mainBgBitmap != null
+                                        )
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(3.dp)
+                                                .height(38.dp)
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .background(partnerTeal.copy(alpha = 0.72f))
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(99.dp))
+                                                        .background(partnerTeal.copy(alpha = 0.16f))
+                                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                                ) {
+                                                    Text(
+                                                        text = partnerInitial,
+                                                        color = partnerTeal,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = event.title,
+                                                    color = palette.textPrimary.copy(alpha = 0.85f),
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = event.sectionLabel(),
+                                                    color = partnerTeal,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = buildString {
+                                                    append(event.timeRangeLabel())
+                                                    if (event.room.isNotBlank()) {
+                                                        append("  ")
+                                                        append(event.room)
+                                                    }
+                                                },
+                                                color = palette.textSecondary,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
-                            )
+                            } else {
+                                val note = if (showingPartnerFull) null else state.notes.resolveFor(event)
+                                val partnerOverlayHint = remember(event, partnerDayCourses, partnerInitial) {
+                                    if (partnerDayCourses.isEmpty()) return@remember null
+                                    val overlapping = partnerDayCourses.firstOrNull { p ->
+                                        p.start.isBefore(event.end) && p.end.isAfter(event.start)
+                                    } ?: return@remember null
+                                    if (overlapping.title.trim().equals(event.title.trim(), ignoreCase = true)) {
+                                        "共同"
+                                    } else {
+                                        val detail = overlapping.room.ifBlank {
+                                            "${overlapping.timeRangeLabel().substringAfter("-")}下课"
+                                        }
+                                        "$partnerInitial · $detail"
+                                    }
+                                }
+                                IosCourseCard(
+                                    event = event,
+                                    note = note,
+                                    colorTheme = state.courseColorTheme,
+                                    isToday = isViewingToday,
+                                    isFocus = event == focusEvent,
+                                    now = now,
+                                    liquidGlassEnabled = state.liquidGlassEnabled,
+                                    hasWallpaper = mainBgBitmap != null,
+                                    partnerOverlayHint = partnerOverlayHint,
+                                    onClick = { if (!showingPartnerFull) editingNoteEvent = event },
+                                    onLongClick = {
+                                        if (!showingPartnerFull) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            longPressedEvent = event
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -1984,14 +2081,22 @@ private fun IosCourseCard(
                     )
                     if (!partnerOverlayHint.isNullOrBlank()) {
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = partnerOverlayHint,
-                            color = palette.textTertiary.copy(alpha = 0.85f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        val tealColor = if (palette.isDark) Color(0xFF40C8E0) else Color(0xFF30B0C7)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(tealColor.copy(alpha = if (palette.isDark) 0.20f else 0.14f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = partnerOverlayHint,
+                                color = tealColor,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
@@ -2280,6 +2385,8 @@ private fun WeekGridScheduleCard(
     today: LocalDate,
     colorTheme: CourseColorTheme,
     liquidGlassEnabled: Boolean,
+    partnerSchedule: ParsedSchedule? = null,
+    partnerInitial: String = "搭",
     modifier: Modifier = Modifier,
     onCourseClick: (CourseEvent) -> Unit,
     onDragStateChanged: (Boolean) -> Unit = {},
@@ -2292,8 +2399,14 @@ private fun WeekGridScheduleCard(
     val dayEvents = remember(schedule, weekDays) {
         weekDays.map { schedule.eventsOn(it) }
     }
-    val maxSection = remember(dayEvents) {
-        maxOf(11, dayEvents.flatten().maxOfOrNull { it.endSection } ?: 11).coerceAtMost(12)
+    val partnerDayEvents = remember(partnerSchedule, weekDays) {
+        if (partnerSchedule != null) weekDays.map { partnerSchedule.eventsOn(it) } else List(7) { emptyList() }
+    }
+    val partnerTeal = if (palette.isDark) Color(0xFF40C8E0) else Color(0xFF30B0C7)
+    val maxSection = remember(dayEvents, partnerDayEvents) {
+        val ownMax = dayEvents.flatten().maxOfOrNull { it.endSection } ?: 11
+        val partnerMax = partnerDayEvents.flatten().maxOfOrNull { it.endSection } ?: 11
+        maxOf(11, ownMax, partnerMax).coerceAtMost(12)
     }
     val leftAxisWidth = 36.dp
     val leftAxisWidthPx = with(density) { leftAxisWidth.toPx() }
@@ -2556,20 +2669,92 @@ private fun WeekGridScheduleCard(
                                         maxLines = if (span >= 2) (if (isTight) 2 else 3) else 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (event.room.isNotBlank() && span >= 2) {
-                                        Spacer(modifier = Modifier.height(1.dp))
-                                        Text(
-                                            text = event.room,
-                                            color = roomTextColor,
-                                            fontSize = if (isTight) 7.5.sp else 8.sp,
-                                            lineHeight = 9.sp,
-                                            maxLines = if (span >= 3) 2 else 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        if (event.room.isNotBlank() && span >= 2) {
+                                            Spacer(modifier = Modifier.height(1.dp))
+                                            Text(
+                                                text = event.room,
+                                                color = roomTextColor,
+                                                fontSize = if (isTight) 7.5.sp else 8.sp,
+                                                lineHeight = 9.sp,
+                                                maxLines = if (span >= 3) 2 else 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        val overlapPartner = partnerDayEvents.getOrElse(colIndex) { emptyList() }
+                                            .firstOrNull { p -> p.start.isBefore(event.end) && p.end.isAfter(event.start) }
+                                        if (overlapPartner != null) {
+                                            Spacer(modifier = Modifier.height(1.dp))
+                                            val tag = if (overlapPartner.title.trim().equals(event.title.trim(), ignoreCase = true)) {
+                                                "共同"
+                                            } else {
+                                                "$partnerInitial·有课"
+                                            }
+                                            Text(
+                                                text = tag,
+                                                color = partnerTeal,
+                                                fontSize = 7.5.sp,
+                                                lineHeight = 8.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
+
+                            // Non-overlapping partner courses overlaid in soft teal on free slots
+                            val pEvents = partnerDayEvents.getOrElse(colIndex) { emptyList() }
+                            pEvents.filter { p ->
+                                events.none { own -> p.start.isBefore(own.end) && p.end.isAfter(own.start) }
+                            }.forEach { pEvent ->
+                                val startSec = pEvent.startSection.coerceIn(1, maxSection)
+                                val endSec = pEvent.endSection.coerceIn(startSec, maxSection)
+                                val span = (endSec - startSec + 1)
+                                val topOffset = slotHeight * (startSec - 1)
+                                val blockHeight = slotHeight * span
+                                val shape = RoundedCornerShape(7.dp)
+
+                                Row(
+                                    modifier = Modifier
+                                        .offset(y = topOffset)
+                                        .fillMaxWidth()
+                                        .height(blockHeight)
+                                        .padding(horizontal = 1.dp, vertical = 1.dp)
+                                        .clip(shape)
+                                        .background(partnerTeal.copy(alpha = if (palette.isDark) 0.16f else 0.12f))
+                                        .padding(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 2.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(2.5.dp)
+                                            .fillMaxHeight()
+                                            .clip(RoundedCornerShape(99.dp))
+                                            .background(partnerTeal.copy(alpha = 0.8f))
+                                    )
+                                    Spacer(modifier = Modifier.width(2.5.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "$partnerInitial·${pEvent.title}",
+                                            color = if (palette.isDark) lerp(partnerTeal, Color.White, 0.45f) else lerp(partnerTeal, Color.Black, 0.35f),
+                                            fontSize = if (isTight) 8.5.sp else 9.5.sp,
+                                            lineHeight = 10.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = if (span >= 2) 2 else 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (pEvent.room.isNotBlank() && span >= 2) {
+                                            Text(
+                                                text = pEvent.room,
+                                                color = palette.textSecondary,
+                                                fontSize = 7.sp,
+                                                lineHeight = 8.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                     }
                 }
             }

@@ -7,6 +7,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+import java.util.concurrent.CancellationException
+import org.json.JSONException
+import org.json.JSONArray
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.security.SecureRandom
@@ -72,9 +79,36 @@ object ScheduleShareClient {
         return input.trim().startsWith(OFFLINE_PREFIX)
     }
 
-    private fun resolveBaseUrl(configuredBaseUrl: String): String {
-        val raw = configuredBaseUrl.trim().ifBlank { SHARE_API_BASE_URL }.trimEnd('/')
-        return if (raw.endsWith("/sync")) raw.removeSuffix("/sync").trimEnd('/') else raw
+    internal fun resolveBaseUrl(configuredBaseUrl: String): String {
+        var raw = configuredBaseUrl.trim().ifBlank { SHARE_API_BASE_URL }.trimEnd('/')
+        while (raw.endsWith("/sync")) raw = raw.removeSuffix("/sync").trimEnd('/')
+        return raw
+    }
+
+    internal fun serverError(status: Int, body: String): IllegalStateException {
+        val message = runCatching { JSONObject(body).opt("error") as? String }.getOrNull()
+        return IllegalStateException(message?.takeIf { it.isNotBlank() } ?: "请求失败（HTTP $status）")
+    }
+
+    internal fun failureMessage(error: Exception): String = when (error) {
+        is CancellationException -> throw error
+        is SocketTimeoutException -> "中转服务器暂不可达（连接超时）"
+        is UnknownHostException -> "中转服务器暂不可达（域名解析失败）"
+        is SSLException -> "中转服务器暂不可达（TLS 安全连接失败）"
+        is IOException -> "中转服务器暂不可达（网络连接失败）"
+        is JSONException -> "服务器响应格式异常"
+        else -> error.message ?: "请求失败"
+    }
+
+    internal fun validateSchedule(body: String): String {
+        if (JSONObject(body).opt("courses") !is JSONArray) throw JSONException("Missing courses")
+        return body
+    }
+
+    private inline fun <T> relayResult(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (error: Exception) {
+        Result.failure(IllegalStateException(failureMessage(error), error))
     }
 
     /**
@@ -143,27 +177,27 @@ object ScheduleShareClient {
                 client.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
-                        throw IllegalStateException("HTTP ${resp.code}")
+                        throw serverError(resp.code, body)
                     }
                     val obj = JSONObject(body)
                     val code = obj.optString("code", "").uppercase()
                     val ttl = obj.optInt("expiresIn", 86400)
                     if (!isShortCode(code)) {
-                        throw IllegalStateException("服务器未返回有效 6 位短码")
+                        throw JSONException("Invalid invite response")
                     }
                     ShareCodeResult.ShortCode(code = code, expiresInSeconds = ttl)
                 }
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 ShareCodeResult.OfflineToken(
-                    token = encodeLocalToken(rawJson),
-                    reason = "中转服务暂不可达，已自动降级为本地压缩口令。"
+                    token = encodeLocalToken(safeJson),
+                    reason = failureMessage(error) + "，已自动降级为本地压缩口令。"
                 )
             }
         }
 
     suspend fun fetchByShortCode(code: String, configuredBaseUrl: String): Result<String> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            relayResult {
                 val cleanCode = code.trim().uppercase()
                 require(isShortCode(cleanCode)) { "请输入有效的 6 位大写字母/数字邀请码" }
                 val baseUrl = resolveBaseUrl(configuredBaseUrl)
@@ -176,15 +210,9 @@ object ScheduleShareClient {
                     .get()
                     .build()
                 client.newCall(req).execute().use { resp ->
-                    if (resp.code == 404) {
-                        throw IllegalStateException("邀请码不存在或已超过 24 小时失效")
-                    }
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("拉取失败（HTTP ${resp.code}）")
-                    }
                     val body = resp.body?.string().orEmpty()
-                    require(body.isNotBlank()) { "服务器返回了空课表" }
-                    body
+                    if (!resp.isSuccessful) throw serverError(resp.code, body)
+                    validateSchedule(body)
                 }
             }
         }
@@ -198,7 +226,7 @@ object ScheduleShareClient {
         rawJson: String,
         configuredBaseUrl: String
     ): Result<Long> = withContext(Dispatchers.IO) {
-        runCatching {
+        relayResult {
             val cleanId = syncId.trim().uppercase()
             require(isSyncId(cleanId)) { "无效的 8 位同步码" }
             require(writeToken.length >= 16) { "无效的写入密钥" }
@@ -218,10 +246,11 @@ object ScheduleShareClient {
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    throw IllegalStateException("推送失败（HTTP ${resp.code}）")
+                    throw serverError(resp.code, body)
                 }
-                val obj = runCatching { JSONObject(body) }.getOrNull()
-                obj?.optLong("updatedAt", System.currentTimeMillis()) ?: System.currentTimeMillis()
+                val updatedAt = (JSONObject(body).opt("updatedAt") as? Number)?.toLong()
+                if (updatedAt == null || updatedAt <= 0) throw JSONException("Missing updatedAt")
+                updatedAt
             }
         }
     }
@@ -250,24 +279,20 @@ object ScheduleShareClient {
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
-                when (resp.code) {
-                    304 -> PartnerSyncFetchResult.NotModified
-                    404 -> PartnerSyncFetchResult.Stopped
-                    in 200..299 -> {
-                        val body = resp.body?.string().orEmpty()
-                        if (body.isBlank()) {
-                            PartnerSyncFetchResult.Error("服务器返回了空课表")
-                        } else {
-                            val updatedAt = resp.header("X-Updated-At")?.toLongOrNull()
-                                ?: System.currentTimeMillis()
-                            PartnerSyncFetchResult.Updated(rawJson = body, updatedAt = updatedAt)
-                        }
-                    }
-                    else -> PartnerSyncFetchResult.Error("拉取失败（HTTP ${resp.code}）")
+                if (resp.code == 304) return@use PartnerSyncFetchResult.NotModified
+                val body = resp.body?.string().orEmpty()
+                if (resp.code == 404 && serverError(resp.code, body).message == "Sync channel not found or stopped") {
+                    PartnerSyncFetchResult.Stopped
+                } else {
+                    if (!resp.isSuccessful) throw serverError(resp.code, body)
+                    val schedule = validateSchedule(body)
+                    val updatedAt = resp.header("X-Updated-At")?.toLongOrNull()
+                    if (updatedAt == null || updatedAt <= 0) throw JSONException("Missing X-Updated-At")
+                    PartnerSyncFetchResult.Updated(rawJson = schedule, updatedAt = updatedAt)
                 }
             }
         } catch (e: Exception) {
-            PartnerSyncFetchResult.Error(e.localizedMessage ?: "网络连接失败")
+            PartnerSyncFetchResult.Error(failureMessage(e))
         }
     }
 
@@ -279,11 +304,11 @@ object ScheduleShareClient {
         writeToken: String,
         configuredBaseUrl: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        relayResult {
             val cleanId = syncId.trim().uppercase()
             val baseUrl = resolveBaseUrl(configuredBaseUrl)
             if (!isSyncId(cleanId) || writeToken.length < 16 || !baseUrl.startsWith("https://")) {
-                return@runCatching
+                return@relayResult
             }
             val req = Request.Builder()
                 .url("$baseUrl/sync/$cleanId")
@@ -291,9 +316,9 @@ object ScheduleShareClient {
                 .delete()
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful && resp.code != 404) {
-                    throw IllegalStateException("销毁云端同步失败（HTTP ${resp.code}）")
-                }
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw serverError(resp.code, body)
+                if (JSONObject(body).opt("deleted") != true) throw JSONException("Invalid delete response")
             }
         }
     }
