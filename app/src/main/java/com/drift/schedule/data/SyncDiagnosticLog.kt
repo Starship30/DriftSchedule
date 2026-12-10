@@ -48,7 +48,7 @@ object SyncDiagnosticLog {
             val k = part.substringBefore("=").trim()
             if (k.isEmpty()) null else "$k=<redacted>"
         }
-        return "$base?${safeKeys.joinToString("&")}"
+        return "$base?${safeKeys.joinToString("; ")}"
     }
 
     fun cookieNamesOnly(setCookies: List<String>): String {

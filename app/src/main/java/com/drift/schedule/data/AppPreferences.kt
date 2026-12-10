@@ -182,6 +182,23 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_THEME_MODE, "system").orEmpty().ifBlank { "system" }
         set(value) = prefs.edit().putString(KEY_THEME_MODE, value).apply()
 
+    var authCacheVersion: Int
+        get() = prefs.getInt(KEY_AUTH_CACHE_VERSION, 0)
+        set(value) = prefs.edit().putInt(KEY_AUTH_CACHE_VERSION, value).apply()
+
+    /** "" | "pending" | "paired" */
+    var partnerPairStatus: String
+        get() = prefs.getString(KEY_PARTNER_PAIR_STATUS, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_PARTNER_PAIR_STATUS, value).apply()
+
+    fun getOrCreateDeviceId(): String {
+        val existing = prefs.getString(KEY_DEVICE_ID, "").orEmpty().trim()
+        if (existing.length >= 16) return existing
+        val generated = java.util.UUID.randomUUID().toString().replace("-", "")
+        prefs.edit().putString(KEY_DEVICE_ID, generated).apply()
+        return generated
+    }
+
     fun clearSyncOverride() {
         prefs.edit()
             .remove(KEY_MANUAL_START_OVERRIDE)
@@ -229,5 +246,10 @@ class AppPreferences(context: Context) {
         private const val KEY_GRADE_ALERT_ENABLED = "grade_alert_enabled"
         private const val KEY_GRADE_HIDE_SCORES = "grade_hide_scores"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_AUTH_CACHE_VERSION = "auth_cache_version"
+        private const val KEY_DEVICE_ID = "drift_device_id"
+        private const val KEY_PARTNER_PAIR_STATUS = "partner_pair_status"
+
+        const val CURRENT_AUTH_CACHE_VERSION = 2
     }
 }

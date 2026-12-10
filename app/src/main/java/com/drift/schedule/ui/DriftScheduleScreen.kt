@@ -903,8 +903,8 @@ private fun ScheduleMainPage(
                     Text(
                         text = "课表",
                         color = palette.textPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
                     )
 
                     // Right: Refresh + Account

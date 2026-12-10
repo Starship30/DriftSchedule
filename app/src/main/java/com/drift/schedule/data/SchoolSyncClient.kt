@@ -1,5 +1,7 @@
 package com.drift.schedule.data
 
+import android.content.Context
+import android.webkit.CookieManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -58,9 +60,35 @@ class SchoolSyncClient(
     @Volatile
     private var routingCookie: String = ""
 
+    init {
+        migrateAuthCacheIfNeeded(credentialStore.appContext, credentialStore)
+    }
+
     fun clearInMemorySession() {
         routingCookie = ""
         sessionCookieJar.clearAll()
+    }
+
+    /**
+     * Clears non-CAS session state (e.g. routing cookie & WebVPN/JW cookies) while preserving
+     * active CAS (`hscas.hstc.edu.cn`) cookies during an in-flight SMS OTP flow.
+     */
+    fun clearNonCasSession() {
+        routingCookie = ""
+        sessionCookieJar.clearAllExceptHost("hscas.hstc.edu.cn")
+    }
+
+    /**
+     * Self-healing reset triggered on HTTP 405/500 or Spring Boot Whitelabel Error Page:
+     * wipes CAS cookies, in-memory routing state, persisted CAS/WebVPN artifacts, and WebView cookies
+     * while preserving saved username/password fields.
+     */
+    fun resetCasSessionForFreshLogin(clearTokens: Boolean = false) {
+        routingCookie = ""
+        sessionCookieJar.clearAll()
+        credentialStore.clearCasSessionArtifacts(clearTokens = clearTokens)
+        clearWebViewCookiesSafely()
+        SyncDiagnosticLog.log("CAS", "self-heal reset: cleared CAS/WebVPN/WebView cookies (clearTokens=$clearTokens)")
     }
 
     /**
@@ -107,61 +135,78 @@ class SchoolSyncClient(
             require(cleanMobile.length == 11 && cleanMobile.all { it.isDigit() }) {
                 "请输入有效的 11 位手机号。"
             }
-            val initRaw = executeRequest(
-                url = "$AUTH/token/passwordless/smsInit",
-                formBody = null,
-                tokenHeader = "",
-                isAuthEndpoint = true,
-                isAsset = false,
-                httpMethod = "GET",
-                stageLabel = stage
-            )
-            val initJson = runCatching { JSONObject(initRaw) }.getOrNull()
-                ?: throw SyncException("json", "[$stage] 返回格式异常。")
-            if (initJson.optInt("code", -1) != 0) {
-                throw SyncException("auth", "[$stage] ${extractServerMessage(initRaw, "短信登录初始化失败。")}")
-            }
-            val initDataObj = initJson.optJSONObject("data")
-            val initDataStr = (initJson.opt("data") as? String)?.trim().orEmpty()
-            val initNonce = initDataObj?.optString("nonce", "").orEmpty()
-                .ifBlank { initJson.optString("nonce", "") }
-                .ifBlank { initDataStr }
-            if (initNonce.isBlank()) {
-                throw SyncException("data", "[$stage] 未能获取短信会话校验码。")
+
+            fun performSmsInitAndSend(): String {
+                stage = "短信初始化(smsInit)"
+                val initRaw = executeRequest(
+                    url = "$AUTH/token/passwordless/smsInit",
+                    formBody = null,
+                    tokenHeader = "",
+                    isAuthEndpoint = true,
+                    isAsset = false,
+                    httpMethod = "GET",
+                    stageLabel = stage
+                )
+                val initJson = runCatching { JSONObject(initRaw) }.getOrNull()
+                    ?: throw SyncException("json", "[$stage] 返回格式异常。")
+                if (initJson.optInt("code", -1) != 0) {
+                    throw SyncException("auth", "[$stage] ${extractServerMessage(initRaw, "短信登录初始化失败。")}")
+                }
+                val initDataObj = initJson.optJSONObject("data")
+                val initDataStr = (initJson.opt("data") as? String)?.trim().orEmpty()
+                val initNonce = initDataObj?.optString("nonce", "").orEmpty()
+                    .ifBlank { initJson.optString("nonce", "") }
+                    .ifBlank { initDataStr }
+                if (initNonce.isBlank()) {
+                    throw SyncException("data", "[$stage] 未能获取短信会话校验码。")
+                }
+
+                stage = "发送短信验证码(smsSend)"
+                val sendQuery = encodeFormOrdered(
+                    listOf(
+                        "mobile" to cleanMobile,
+                        "nonce" to initNonce
+                    )
+                )
+                val sendRaw = executeRequest(
+                    url = "$AUTH/token/passwordless/smsSend?$sendQuery",
+                    formBody = "{}",
+                    tokenHeader = "",
+                    isAuthEndpoint = true,
+                    isAsset = false,
+                    httpMethod = "POST",
+                    stageLabel = stage
+                )
+                val sendJson = runCatching { JSONObject(sendRaw) }.getOrNull()
+                    ?: throw SyncException("json", "[$stage] 返回格式异常。")
+                if (sendJson.optInt("code", -1) != 0) {
+                    throw SyncException("auth", "[$stage] ${extractServerMessage(sendRaw, "发送短信验证码失败。")}")
+                }
+                val sendData = sendJson.optJSONObject("data")
+                val sendDataStr = (sendJson.opt("data") as? String)?.trim().orEmpty()
+                if (sendData != null && sendData.has("success") && !sendData.optBoolean("success", true)) {
+                    throw SyncException("auth", "[$stage] ${extractServerMessage(sendRaw, "发送短信验证码失败。")}")
+                }
+                val updatedNonce = sendData?.optString("nonce", "")?.takeIf { it.isNotBlank() }
+                    ?: sendJson.optString("nonce", "").takeIf { it.isNotBlank() }
+                    ?: sendDataStr.takeIf { it.length >= 8 && !it.contains(" ") }
+                    ?: initNonce
+                SyncDiagnosticLog.log("CAS", "smsSend ok nonceUpdated=${updatedNonce != initNonce}")
+                return updatedNonce
             }
 
-            stage = "发送短信验证码(smsSend)"
-            val sendQuery = encodeFormOrdered(
-                listOf(
-                    "mobile" to cleanMobile,
-                    "nonce" to initNonce
-                )
-            )
-            val sendRaw = executeRequest(
-                url = "$AUTH/token/passwordless/smsSend?$sendQuery",
-                formBody = "{}",
-                tokenHeader = "",
-                isAuthEndpoint = true,
-                isAsset = false,
-                httpMethod = "POST",
-                stageLabel = stage
-            )
-            val sendJson = runCatching { JSONObject(sendRaw) }.getOrNull()
-                ?: throw SyncException("json", "[$stage] 返回格式异常。")
-            if (sendJson.optInt("code", -1) != 0) {
-                throw SyncException("auth", "[$stage] ${extractServerMessage(sendRaw, "发送短信验证码失败。")}")
+            // Start from a clean CAS session and auto-retry once if a stale session triggers 405/500/Whitelabel
+            clearInMemorySession()
+            try {
+                performSmsInitAndSend()
+            } catch (err: SyncException) {
+                if (err.code == "session_reset") {
+                    SyncDiagnosticLog.log("CAS", "retrying smsInit->smsSend after session self-heal")
+                    performSmsInitAndSend()
+                } else {
+                    throw err
+                }
             }
-            val sendData = sendJson.optJSONObject("data")
-            val sendDataStr = (sendJson.opt("data") as? String)?.trim().orEmpty()
-            if (sendData != null && sendData.has("success") && !sendData.optBoolean("success", true)) {
-                throw SyncException("auth", "[$stage] ${extractServerMessage(sendRaw, "发送短信验证码失败。")}")
-            }
-            val updatedNonce = sendData?.optString("nonce", "")?.takeIf { it.isNotBlank() }
-                ?: sendJson.optString("nonce", "").takeIf { it.isNotBlank() }
-                ?: sendDataStr.takeIf { it.length >= 8 && !it.contains(" ") }
-                ?: initNonce
-            SyncDiagnosticLog.log("CAS", "smsSend ok nonceUpdated=${updatedNonce != initNonce}")
-            updatedNonce
         }
     }
 
@@ -229,7 +274,11 @@ class SchoolSyncClient(
             credentialStore.saveSmsSession(cleanMobile, idToken, refreshToken)
             synchronize(manual = true, onProgress = onProgress)
         } catch (e: SyncException) {
-            SyncResult.Failure(e.code, e.message)
+            if (e.code == "session_reset") {
+                SyncResult.Failure("session_reset", "登录会话已失效，已自动清理旧会话缓存，请重新获取短信验证码后登录。")
+            } else {
+                SyncResult.Failure(e.code, e.message)
+            }
         } catch (e: SocketTimeoutException) {
             SyncResult.Failure("timeout", "[$stage] 请求超时，请稍后重试。")
         } catch (e: UnknownHostException) {
@@ -308,7 +357,20 @@ class SchoolSyncClient(
                 onProgress(currentStage)
                 session = exchangeLoginToken(activeIdToken, bootstrap, useWebVpn = false)
             } catch (directErr: Exception) {
-                if (isFallbackableChannelError(directErr)) {
+                if (directErr is SyncException && directErr.code == "session_reset") {
+                    resetCasSessionForFreshLogin(clearTokens = true)
+                    if (creds.hasPasswordCredentials) {
+                        currentStage = "会话异常，自动重新登录"
+                        onProgress(currentStage)
+                        val (newIdToken, newRefresh) = passwordLogin(creds.username, creds.password)
+                        activeIdToken = newIdToken
+                        credentialStore.idToken = newIdToken
+                        if (newRefresh.isNotBlank()) credentialStore.refreshToken = newRefresh
+                        session = exchangeLoginToken(activeIdToken, bootstrap, useWebVpn = false)
+                    } else {
+                        throw SyncException("auth", "登录会话异常，已自动清理旧缓存，请重新登录校园账号。")
+                    }
+                } else if (isFallbackableChannelError(directErr)) {
                     useWebVpn = true
                     currentStage = "切换公网 WebVPN 通道"
                     onProgress(currentStage)
@@ -552,7 +614,18 @@ class SchoolSyncClient(
             val session: Pair<String, String> = try {
                 exchangeLoginToken(activeIdToken, bootstrap, useWebVpn = false)
             } catch (directErr: Exception) {
-                if (isFallbackableChannelError(directErr)) {
+                if (directErr is SyncException && directErr.code == "session_reset") {
+                    resetCasSessionForFreshLogin(clearTokens = true)
+                    if (creds.hasPasswordCredentials) {
+                        val (newIdToken, newRefresh) = passwordLogin(creds.username, creds.password)
+                        activeIdToken = newIdToken
+                        credentialStore.idToken = newIdToken
+                        if (newRefresh.isNotBlank()) credentialStore.refreshToken = newRefresh
+                        exchangeLoginToken(activeIdToken, bootstrap, useWebVpn = false)
+                    } else {
+                        throw SyncException("auth", "登录会话异常，已自动清理旧缓存，请重新登录校园账号。")
+                    }
+                } else if (isFallbackableChannelError(directErr)) {
                     useWebVpn = true
                     exchangeViaWebVpnWithRetry(activeIdToken, bootstrap) { refreshed ->
                         bootstrap = refreshed
@@ -871,11 +944,22 @@ class SchoolSyncClient(
                 } else {
                     ""
                 }
-                val bodyHint = if (body.isNotBlank()) " body=${extractServerMessage(body).take(120)}" else ""
+                val bodyHint = if (body.isNotBlank()) {
+                    val safeHint = if (isHtmlErrorBody(body)) {
+                        if (body.contains("Whitelabel Error Page", ignoreCase = true)) "Whitelabel Error Page" else "<html-page>"
+                    } else {
+                        extractServerMessage(body).take(120)
+                    }
+                    if (safeHint.isNotBlank()) " body=$safeHint" else ""
+                } else ""
                 SyncDiagnosticLog.log(
                     "WebVPN",
                     "hop=$hop -> HTTP $lastCode cookies=[${SyncDiagnosticLog.cookieNamesOnly(setCookies)}] loc=${SyncDiagnosticLog.sanitizeUrl(location)}$bodyHint"
                 )
+                if (isCorruptedCasSessionResponse(lastCode, body)) {
+                    resetCasSessionForFreshLogin(clearTokens = false)
+                    throw SyncException("session_reset", "公网通道会话异常（HTTP $lastCode），已自动清理旧会话缓存。")
+                }
                 rememberWebVpnCookies(setCookies)
                 val nextResolved = if (lastCode in 300..399 && location.isNotEmpty()) {
                     response.request.url.resolve(location)?.toString() ?: location
@@ -959,36 +1043,57 @@ class SchoolSyncClient(
     }
 
     private fun passwordLogin(username: String, password: String): Pair<String, String> {
-        val query = encodeFormOrdered(
-            listOf(
-                "username" to username,
-                "password" to password,
-                "appId" to "APP_ID",
-                "deviceId" to "DEVICE_ID",
-                "osType" to "OS_TYPE",
-                "geo" to "GEO"
+        fun executePasswordLoginOnce(): Pair<String, String> {
+            val query = encodeFormOrdered(
+                listOf(
+                    "username" to username,
+                    "password" to password,
+                    "appId" to "APP_ID",
+                    "deviceId" to "DEVICE_ID",
+                    "osType" to "OS_TYPE",
+                    "geo" to "GEO"
+                )
             )
-        )
-        val raw = executeRequest(
-            url = "$AUTH/token/password/passwordLogin?$query",
-            formBody = "{}",
-            tokenHeader = "",
-            isAuthEndpoint = true,
-            isAsset = false,
-            httpMethod = "POST",
-            stageLabel = "账号密码登录(passwordLogin)"
-        )
-        val json = runCatching { JSONObject(raw) }.getOrNull()
-            ?: throw SyncException("json", "登录接口未返回有效 JSON。")
-        val code = json.optInt("code", -1)
-        val data = json.optJSONObject("data")
-        val idToken = data?.optString("idToken", "").orEmpty()
-        val refreshToken = data?.optString("refreshToken", "").orEmpty()
-        if (code != 0 || !isJwtValid(idToken)) {
-            val serverMsg = extractServerMessage(raw, "学校拒绝了登录凭证，请检查学号、密码或验证要求。")
-            throw SyncException("auth", serverMsg)
+            val raw = executeRequest(
+                url = "$AUTH/token/password/passwordLogin?$query",
+                formBody = "{}",
+                tokenHeader = "",
+                isAuthEndpoint = true,
+                isAsset = false,
+                httpMethod = "POST",
+                stageLabel = "账号密码登录(passwordLogin)"
+            )
+            val json = runCatching { JSONObject(raw) }.getOrNull()
+                ?: throw SyncException("json", "登录接口未返回有效 JSON。")
+            val code = json.optInt("code", -1)
+            val data = json.optJSONObject("data")
+            val idToken = data?.optString("idToken", "").orEmpty()
+            val refreshToken = data?.optString("refreshToken", "").orEmpty()
+            if (code != 0 || !isJwtValid(idToken)) {
+                val serverMsg = extractServerMessage(raw, "学校拒绝了登录凭证，请检查学号、密码或验证要求。")
+                throw SyncException("auth", serverMsg)
+            }
+            return idToken to refreshToken
         }
-        return idToken to refreshToken
+
+        return try {
+            executePasswordLoginOnce()
+        } catch (err: SyncException) {
+            if (err.code == "session_reset") {
+                resetCasSessionForFreshLogin(clearTokens = true)
+                SyncDiagnosticLog.log("CAS", "retrying passwordLogin once after session self-heal")
+                try {
+                    executePasswordLoginOnce()
+                } catch (retryErr: SyncException) {
+                    if (retryErr.code == "session_reset") {
+                        throw SyncException("auth", "学校认证服务返回异常，已自动重置登录会话，请稍后重试。")
+                    }
+                    throw retryErr
+                }
+            } else {
+                throw err
+            }
+        }
     }
 
     private fun exchangeLoginToken(
@@ -1166,10 +1271,23 @@ class SchoolSyncClient(
                 }
 
                 val text = response.body?.string().orEmpty()
-                if (status != 200) {
+                if (isCorruptedCasSessionResponse(status, text)) {
+                    val isWhitelabel = text.contains("Whitelabel Error Page", ignoreCase = true)
                     SyncDiagnosticLog.log(
                         if (isWebVpnHost) "WebVPN" else if (isCasHost) "CAS" else "JW",
-                        "ERR HTTP $status detail=${extractServerMessage(text).take(140)}"
+                        "ERR HTTP $status whitelabel=$isWhitelabel -> triggering session self-heal"
+                    )
+                    resetCasSessionForFreshLogin(clearTokens = false)
+                    throw SyncException(
+                        "session_reset",
+                        prefixStage(stageLabel, "登录会话异常（HTTP $status），已自动清理旧会话缓存并重置登录流程。")
+                    )
+                }
+                if (status != 200) {
+                    val safeDetail = if (isHtmlErrorBody(text)) "<html-error-page>" else extractServerMessage(text).take(140)
+                    SyncDiagnosticLog.log(
+                        if (isWebVpnHost) "WebVPN" else if (isCasHost) "CAS" else "JW",
+                        "ERR HTTP $status detail=$safeDetail"
                     )
                 }
                 if (status == 401 || status == 403 || (isCasHost && status in 400..499 && status != 429)) {
@@ -1203,9 +1321,24 @@ class SchoolSyncClient(
         return if (stage.isNotBlank()) "[$stage] $message" else message
     }
 
+    private fun isCorruptedCasSessionResponse(status: Int, body: String): Boolean {
+        if (status == 405 || status == 500) return true
+        if (body.contains("Whitelabel Error Page", ignoreCase = true)) return true
+        return false
+    }
+
+    private fun isHtmlErrorBody(body: String): Boolean {
+        val trimmed = body.trimStart()
+        return trimmed.contains("Whitelabel Error Page", ignoreCase = true) ||
+            trimmed.startsWith("<!DOCTYPE html", ignoreCase = true) ||
+            trimmed.startsWith("<html", ignoreCase = true) ||
+            trimmed.contains("<body", ignoreCase = true)
+    }
+
     private fun extractServerMessage(rawBody: String, fallback: String = ""): String {
         val trimmed = rawBody.trim()
         if (trimmed.isBlank()) return fallback
+        if (isHtmlErrorBody(trimmed)) return fallback
         val json = runCatching { JSONObject(trimmed) }.getOrNull()
         if (json != null) {
             val codePart = when {
@@ -1463,7 +1596,41 @@ class SchoolSyncClient(
 
         private val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded".toMediaType()
         private val BOOTSTRAP_REGEX = Regex("""BaseContants\.defaultSecret\s*=\s*['"]([^'"\r\n]+)['"]""")
-        private val RETRYABLE_CODES = setOf(408, 429, 500, 502, 503, 504)
+        private val RETRYABLE_CODES = setOf(408, 429, 502, 503, 504)
+        private val migrationLock = Any()
+
+        /**
+         * One-time migration on app startup / CAS client init:
+         * if `auth_cache_version` < CURRENT_AUTH_CACHE_VERSION (2), clears all persisted CAS/WebVPN
+         * cookies, expired tickets, cached login/callback URLs, and WebView cookies while preserving
+         * user's saved username and password fields.
+         */
+        fun migrateAuthCacheIfNeeded(context: Context, existingStore: CredentialStore? = null) {
+            synchronized(migrationLock) {
+                val appContext = context.applicationContext
+                val appPrefs = AppPreferences(appContext)
+                val oldVersion = appPrefs.authCacheVersion
+                if (oldVersion >= AppPreferences.CURRENT_AUTH_CACHE_VERSION) return
+
+                val credStore = existingStore ?: CredentialStore(appContext)
+                credStore.clearCasSessionArtifacts(clearTokens = false)
+                clearWebViewCookiesSafely()
+                appPrefs.authCacheVersion = AppPreferences.CURRENT_AUTH_CACHE_VERSION
+                SyncDiagnosticLog.log(
+                    "AuthMigrate",
+                    "auth_cache_version $oldVersion -> ${AppPreferences.CURRENT_AUTH_CACHE_VERSION}: cleared CAS/WebVPN/WebView cookies"
+                )
+            }
+        }
+
+        fun clearWebViewCookiesSafely() {
+            runCatching {
+                val cm = CookieManager.getInstance()
+                cm.removeSessionCookies(null)
+                cm.removeAllCookies(null)
+                cm.flush()
+            }
+        }
 
         fun md5Upper(text: String): String {
             val digest = MessageDigest.getInstance("MD5").digest(text.toByteArray(Charsets.UTF_8))
@@ -1587,6 +1754,11 @@ class SchoolSyncClient(
 
         fun clearHost(host: String) {
             store.remove(host)
+        }
+
+        fun clearAllExceptHost(preservedHost: String) {
+            val keysToRemove = store.keys.filter { !it.equals(preservedHost, ignoreCase = true) }
+            keysToRemove.forEach { store.remove(it) }
         }
 
         fun clearAll() {

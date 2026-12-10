@@ -140,8 +140,8 @@ fun LifeScreen(
                 Text(
                     text = "校园生活",
                     color = palette.textPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
                 )
                 if (state.isRefreshingUtility) {
                     Box(

@@ -26,12 +26,25 @@ import java.util.zip.GZIPOutputStream
 const val SHARE_API_BASE_URL = "https://starbase401.top/api/drift"
 
 sealed class ShareCodeResult {
-    data class ShortCode(val code: String, val expiresInSeconds: Int) : ShareCodeResult()
+    data class ShortCode(
+        val code: String,
+        val expiresInSeconds: Int,
+        val syncCode: String = "",
+        val status: String = "pending"
+    ) : ShareCodeResult()
     data class OfflineToken(val token: String, val reason: String) : ShareCodeResult()
 }
 
+data class RedeemInviteResult(
+    val syncCode: String,
+    val status: String,
+    val partnerScheduleJson: String,
+    val partnerUpdatedAt: Long
+)
+
 sealed class PartnerSyncFetchResult {
     data class Updated(val rawJson: String, val updatedAt: Long) : PartnerSyncFetchResult()
+    data class Pending(val syncCode: String) : PartnerSyncFetchResult()
     data object NotModified : PartnerSyncFetchResult()
     data object Stopped : PartnerSyncFetchResult()
     data class Error(val message: String) : PartnerSyncFetchResult()
@@ -151,7 +164,11 @@ object ScheduleShareClient {
      * Generates a 6-character short invite code via Cloudflare Worker when configured & online;
      * automatically falls back to a pure local Gzip+Base64 token if unconfigured or offline.
      */
-    suspend fun createShareCode(rawJson: String, configuredBaseUrl: String): ShareCodeResult =
+    suspend fun createShareCode(
+        rawJson: String,
+        configuredBaseUrl: String,
+        deviceId: String = ""
+    ): ShareCodeResult =
         withContext(Dispatchers.IO) {
             val safeJson = stripPrivateCustomEvents(rawJson)
             val baseUrl = resolveBaseUrl(configuredBaseUrl)
@@ -170,22 +187,44 @@ object ScheduleShareClient {
             }
 
             try {
-                val req = Request.Builder()
+                val payload = if (deviceId.isNotBlank()) {
+                    JSONObject().apply {
+                        put("device_id", deviceId)
+                        put("schedule", JSONObject(safeJson))
+                    }.toString()
+                } else {
+                    safeJson
+                }
+                val reqBuilder = Request.Builder()
                     .url("$baseUrl/share")
-                    .post(safeJson.toRequestBody(JSON_MEDIA_TYPE))
-                    .build()
-                client.newCall(req).execute().use { resp ->
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                if (deviceId.isNotBlank()) {
+                    reqBuilder.header("X-Device-Id", deviceId)
+                }
+                client.newCall(reqBuilder.build()).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         throw serverError(resp.code, body)
                     }
                     val obj = JSONObject(body)
-                    val code = obj.optString("code", "").uppercase()
+                    val code = obj.optString("invite_code", "").ifBlank { obj.optString("code", "") }.uppercase()
+                    val syncCode = obj.optString("sync_code", "")
+                        .ifBlank { obj.optString("syncId", "") }
+                        .ifBlank { resp.header("X-Sync-Code").orEmpty() }
+                        .uppercase()
+                        .takeIf { isSyncId(it) }
+                        .orEmpty()
+                    val status = obj.optString("status", "pending").ifBlank { "pending" }
                     val ttl = obj.optInt("expiresIn", 86400)
                     if (!isShortCode(code)) {
                         throw JSONException("Invalid invite response")
                     }
-                    ShareCodeResult.ShortCode(code = code, expiresInSeconds = ttl)
+                    ShareCodeResult.ShortCode(
+                        code = code,
+                        expiresInSeconds = ttl,
+                        syncCode = syncCode,
+                        status = status
+                    )
                 }
             } catch (error: Exception) {
                 ShareCodeResult.OfflineToken(
@@ -194,6 +233,85 @@ object ScheduleShareClient {
                 )
             }
         }
+
+    /**
+     * Joiner B redeems a 6-character invite code via `POST /share/:code` with B's `device_id`
+     * and B's own schedule so both slots are paired immediately. Falls back to legacy `GET /share/:code`
+     * if the server does not yet support POST redeem.
+     */
+    suspend fun redeemShareCode(
+        code: String,
+        myRawJson: String,
+        deviceId: String,
+        configuredBaseUrl: String
+    ): Result<RedeemInviteResult> = withContext(Dispatchers.IO) {
+        relayResult {
+            val cleanCode = code.trim().uppercase()
+            require(isShortCode(cleanCode)) { "请输入有效的 6 位大写字母/数字邀请码" }
+            val baseUrl = resolveBaseUrl(configuredBaseUrl)
+            require(baseUrl.startsWith("https://")) {
+                "请先在下方「高级：中转服务器地址」填入 Cloudflare Worker 的 HTTPS 域名"
+            }
+
+            val payloadObj = JSONObject().apply {
+                if (deviceId.isNotBlank()) put("device_id", deviceId)
+                if (myRawJson.isNotBlank()) {
+                    val safeMy = stripPrivateCustomEvents(myRawJson)
+                    runCatching { validateSchedule(safeMy) }.onSuccess {
+                        if (safeMy.toByteArray(Charsets.UTF_8).size <= MAX_UPLOAD_BYTES) {
+                            put("schedule", JSONObject(safeMy))
+                        }
+                    }
+                }
+            }
+
+            val postReq = Request.Builder()
+                .url("$baseUrl/share/$cleanCode")
+                .header("Accept", "application/json")
+                .apply { if (deviceId.isNotBlank()) header("X-Device-Id", deviceId) }
+                .post(payloadObj.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            client.newCall(postReq).execute().use { resp ->
+                if (resp.code == 405) {
+                    // Fallback to legacy GET /share/:code
+                    val legacyBody = fetchByShortCode(cleanCode, configuredBaseUrl).getOrThrow()
+                    return@use RedeemInviteResult(
+                        syncCode = "",
+                        status = "legacy",
+                        partnerScheduleJson = legacyBody,
+                        partnerUpdatedAt = System.currentTimeMillis()
+                    )
+                }
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw serverError(resp.code, body)
+                val obj = JSONObject(body)
+                val partnerObj = obj.optJSONObject("partner_schedule")
+                val partnerJson = if (partnerObj != null) {
+                    validateSchedule(partnerObj.toString())
+                } else {
+                    validateSchedule(body)
+                }
+                val syncCode = obj.optString("sync_code", "")
+                    .ifBlank { obj.optString("syncId", "") }
+                    .ifBlank { resp.header("X-Sync-Code").orEmpty() }
+                    .uppercase()
+                    .takeIf { isSyncId(it) }
+                    .orEmpty()
+                val status = obj.optString("status", "paired").ifBlank { "paired" }
+                val updatedAt = (obj.opt("partner_updated_at") as? Number)?.toLong()
+                    ?: (obj.opt("updatedAt") as? Number)?.toLong()
+                    ?: resp.header("X-Updated-At")?.toLongOrNull()
+                    ?: System.currentTimeMillis()
+                RedeemInviteResult(
+                    syncCode = syncCode,
+                    status = status,
+                    partnerScheduleJson = partnerJson,
+                    partnerUpdatedAt = updatedAt
+                )
+            }
+        }
+    }
 
     suspend fun fetchByShortCode(code: String, configuredBaseUrl: String): Result<String> =
         withContext(Dispatchers.IO) {
@@ -224,12 +342,13 @@ object ScheduleShareClient {
         syncId: String,
         writeToken: String,
         rawJson: String,
-        configuredBaseUrl: String
+        configuredBaseUrl: String,
+        deviceId: String = ""
     ): Result<Long> = withContext(Dispatchers.IO) {
         relayResult {
             val cleanId = syncId.trim().uppercase()
             require(isSyncId(cleanId)) { "无效的 8 位同步码" }
-            require(writeToken.length >= 16) { "无效的写入密钥" }
+            require(deviceId.isNotBlank() || writeToken.length >= 16) { "无效的写入密钥或设备标识" }
             val baseUrl = resolveBaseUrl(configuredBaseUrl)
             require(baseUrl.startsWith("https://")) {
                 "请先在「高级：中转服务器」填入同步服务器 HTTPS 域名"
@@ -238,12 +357,16 @@ object ScheduleShareClient {
             val bytes = safeJson.toByteArray(Charsets.UTF_8)
             require(bytes.size in 1..MAX_UPLOAD_BYTES) { "课表体积超出 200KB 上限" }
 
-            val req = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url("$baseUrl/sync/$cleanId")
-                .header("X-Write-Token", writeToken)
                 .put(safeJson.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-            client.newCall(req).execute().use { resp ->
+            if (writeToken.length >= 16) {
+                reqBuilder.header("X-Write-Token", writeToken)
+            }
+            if (deviceId.isNotBlank()) {
+                reqBuilder.header("X-Device-Id", deviceId)
+            }
+            client.newCall(reqBuilder.build()).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     throw serverError(resp.code, body)
@@ -256,12 +379,15 @@ object ScheduleShareClient {
     }
 
     /**
-     * Read-only pull from `GET /sync/:syncId?since=<timestamp>`.
+     * Pulls the partner's latest schedule from `GET /sync/:syncId?device_id=<id>&since=<timestamp>`.
+     * Transparently supports both new dual-slot paired envelopes (`{ status, partner_schedule, partner_updated_at }`)
+     * and legacy single-slot raw schedule JSON responses.
      */
     suspend fun fetchSyncSchedule(
         syncId: String,
         since: Long,
-        configuredBaseUrl: String
+        configuredBaseUrl: String,
+        deviceId: String = ""
     ): PartnerSyncFetchResult = withContext(Dispatchers.IO) {
         val cleanId = syncId.trim().uppercase()
         if (!isSyncId(cleanId)) {
@@ -271,20 +397,52 @@ object ScheduleShareClient {
         if (!baseUrl.startsWith("https://")) {
             return@withContext PartnerSyncFetchResult.Error("请先在「高级：中转服务器」填入 Cloudflare Worker 的 HTTPS 域名")
         }
-        val url = if (since > 0L) "$baseUrl/sync/$cleanId?since=$since" else "$baseUrl/sync/$cleanId"
+        val queryParts = buildList {
+            if (deviceId.isNotBlank()) add("device_id=${java.net.URLEncoder.encode(deviceId, "UTF-8")}")
+            if (since > 0L) add("since=$since")
+        }
+        val url = if (queryParts.isNotEmpty()) {
+            "$baseUrl/sync/$cleanId?${queryParts.joinToString("&")}"
+        } else {
+            "$baseUrl/sync/$cleanId"
+        }
         try {
-            val req = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(url)
                 .header("Accept", "application/json")
                 .get()
-                .build()
-            client.newCall(req).execute().use { resp ->
+            if (deviceId.isNotBlank()) {
+                reqBuilder.header("X-Device-Id", deviceId)
+            }
+            client.newCall(reqBuilder.build()).execute().use { resp ->
                 if (resp.code == 304) return@use PartnerSyncFetchResult.NotModified
                 val body = resp.body?.string().orEmpty()
                 if (resp.code == 404 && serverError(resp.code, body).message == "Sync channel not found or stopped") {
                     PartnerSyncFetchResult.Stopped
                 } else {
                     if (!resp.isSuccessful) throw serverError(resp.code, body)
+                    val root = JSONObject(body)
+                    // Dual-slot paired envelope response
+                    if (root.has("status") && (root.has("partner_schedule") || root.has("sync_code"))) {
+                        val status = root.optString("status", "pending")
+                        val partnerObj = root.optJSONObject("partner_schedule")
+                        val partnerUpdatedAt = (root.opt("partner_updated_at") as? Number)?.toLong()
+                            ?: resp.header("X-Updated-At")?.toLongOrNull()
+                            ?: 0L
+                        if (partnerObj == null) {
+                            return@use if (status == "pending") {
+                                PartnerSyncFetchResult.Pending(cleanId)
+                            } else {
+                                PartnerSyncFetchResult.NotModified
+                            }
+                        }
+                        val schedule = validateSchedule(partnerObj.toString())
+                        return@use PartnerSyncFetchResult.Updated(
+                            rawJson = schedule,
+                            updatedAt = if (partnerUpdatedAt > 0L) partnerUpdatedAt else System.currentTimeMillis()
+                        )
+                    }
+                    // Legacy raw schedule response
                     val schedule = validateSchedule(body)
                     val updatedAt = resp.header("X-Updated-At")?.toLongOrNull()
                     if (updatedAt == null || updatedAt <= 0) throw JSONException("Missing X-Updated-At")
@@ -302,20 +460,25 @@ object ScheduleShareClient {
     suspend fun deleteSyncSchedule(
         syncId: String,
         writeToken: String,
-        configuredBaseUrl: String
+        configuredBaseUrl: String,
+        deviceId: String = ""
     ): Result<Unit> = withContext(Dispatchers.IO) {
         relayResult {
             val cleanId = syncId.trim().uppercase()
             val baseUrl = resolveBaseUrl(configuredBaseUrl)
-            if (!isSyncId(cleanId) || writeToken.length < 16 || !baseUrl.startsWith("https://")) {
+            if (!isSyncId(cleanId) || (writeToken.length < 16 && deviceId.isBlank()) || !baseUrl.startsWith("https://")) {
                 return@relayResult
             }
-            val req = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url("$baseUrl/sync/$cleanId")
-                .header("X-Write-Token", writeToken)
                 .delete()
-                .build()
-            client.newCall(req).execute().use { resp ->
+            if (writeToken.length >= 16) {
+                reqBuilder.header("X-Write-Token", writeToken)
+            }
+            if (deviceId.isNotBlank()) {
+                reqBuilder.header("X-Device-Id", deviceId)
+            }
+            client.newCall(reqBuilder.build()).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) throw serverError(resp.code, body)
                 if (JSONObject(body).opt("deleted") != true) throw JSONException("Invalid delete response")

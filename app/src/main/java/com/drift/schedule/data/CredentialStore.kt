@@ -21,7 +21,8 @@ data class AccountCredentials(
 
 class CredentialStore(context: Context) {
 
-    private val prefs: SharedPreferences = createEncryptedPrefs(context.applicationContext)
+    internal val appContext: Context = context.applicationContext
+    private val prefs: SharedPreferences = createEncryptedPrefs(appContext)
 
     var username: String
         get() = prefs.getString(KEY_USERNAME, "").orEmpty()
@@ -106,6 +107,31 @@ class CredentialStore(context: Context) {
             .apply()
     }
 
+    /**
+     * Clears all CAS/WebVPN persisted cookies, expired tickets, session tokens,
+     * and legacy cached login/callback URL keys while strictly preserving saved
+     * username, password, mobile, semesterStartDate, and share sync credentials.
+     */
+    fun clearCasSessionArtifacts(clearTokens: Boolean = false) {
+        val editor = prefs.edit()
+            .remove(KEY_WEBVPN_TICKET)
+            .remove(KEY_WEBVPN_ROUTE)
+            .remove(KEY_WEBVPN_REFRESH)
+            .remove(KEY_TOKEN)
+            .remove(KEY_BOOTSTRAP)
+            .remove(KEY_LEGACY_CAS_COOKIES)
+            .remove(KEY_LEGACY_CAS_TICKET)
+            .remove(KEY_LEGACY_CAS_LOGIN_URL)
+            .remove(KEY_LEGACY_CAS_CALLBACK_URL)
+            .remove(KEY_LEGACY_ROUTING_COOKIE)
+            .putBoolean(KEY_AUTH_BLOCKED, false)
+        if (clearTokens || !SchoolSyncClient.isJwtValid(idToken)) {
+            editor.remove(KEY_ID_TOKEN)
+            editor.remove(KEY_REFRESH_TOKEN)
+        }
+        editor.apply()
+    }
+
     fun getCredentials(): AccountCredentials = AccountCredentials(
         username = username,
         password = password,
@@ -175,6 +201,11 @@ class CredentialStore(context: Context) {
         private const val KEY_WEBVPN_REFRESH = "webvpn_refresh"
         private const val KEY_MY_SHARE_SYNC_ID = "my_share_sync_id"
         private const val KEY_MY_SHARE_WRITE_TOKEN = "my_share_write_token"
+        private const val KEY_LEGACY_CAS_COOKIES = "cas_cookies"
+        private const val KEY_LEGACY_CAS_TICKET = "cas_ticket"
+        private const val KEY_LEGACY_CAS_LOGIN_URL = "cas_login_url"
+        private const val KEY_LEGACY_CAS_CALLBACK_URL = "cas_callback_url"
+        private const val KEY_LEGACY_ROUTING_COOKIE = "routing_cookie"
 
         fun createEncryptedPrefs(context: Context): SharedPreferences {
             return runCatching {

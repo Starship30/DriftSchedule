@@ -553,8 +553,8 @@ private fun SettingsRootPage(
             Text(
                 text = "设置",
                 color = palette.textPrimary,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold
             )
         }
 
@@ -1620,8 +1620,14 @@ private fun PartnerSettingsContent(
                         color = palette.accent,
                         maxLines = 1
                     )
+                    val pairHint = when {
+                        !state.generatedShareIsShortCode -> "纯本地离线压缩口令"
+                        state.partnerPairStatus == "paired" && state.hasPartnerSchedule -> "已完成双向配对 · 同步码 ${state.partnerSyncId}"
+                        state.partnerSyncId.isNotBlank() -> "24 小时内有效 · 等待对方配对中（每 3 秒自动检测）"
+                        else -> "24 小时内有效"
+                    }
                     Text(
-                        text = if (state.generatedShareIsShortCode) "24 小时内有效" else "纯本地离线压缩口令",
+                        text = pairHint,
                         fontSize = 11.sp,
                         color = palette.textSecondary
                     )
@@ -1634,6 +1640,17 @@ private fun PartnerSettingsContent(
                 ) {
                     Text("复制", fontSize = 13.sp)
                 }
+            }
+        }
+    }
+
+    // Lightweight 3-second polling while share view is open and waiting for partner B to redeem
+    LaunchedEffect(state.partnerSyncId, state.partnerPairStatus, state.hasPartnerSchedule) {
+        if (state.partnerSyncId.isNotBlank() && (state.partnerPairStatus == "pending" || !state.hasPartnerSchedule)) {
+            while (true) {
+                val paired = viewModel.pollPairedSyncStatusOnce()
+                if (paired) break
+                kotlinx.coroutines.delay(3000L)
             }
         }
     }
@@ -2695,10 +2712,18 @@ private fun FeedbackSettingsContent() {
     }
 }
 
+private fun buildFeedbackMailtoUri(email: String, subject: String, bodyText: String): Uri {
+    // Full URL encoding via Uri.encode; also replace raw '&' in the URI body with full-width '＆'
+    // so Android OEM mail clients using MailTo.parse() (which decodes schemeSpecificPart before splitting '&')
+    // never truncate diagnostic logs after '[CAS] POST ...?a=<redacted>&b=<redacted>'.
+    val uriSafeBody = bodyText.replace("&", "＆")
+    val encodedSubject = Uri.encode(subject)
+    val encodedBody = Uri.encode(uriSafeBody)
+    return Uri.parse("mailto:$email?subject=$encodedSubject&body=$encodedBody")
+}
+
 private fun openEmailFeedbackCustom(context: Context, subject: String, bodyText: String): Boolean {
-    val mailtoUri = Uri.parse(
-        "mailto:$FEEDBACK_EMAIL?subject=${Uri.encode(subject)}&body=${Uri.encode(bodyText)}"
-    )
+    val mailtoUri = buildFeedbackMailtoUri(FEEDBACK_EMAIL, subject, bodyText)
     val intent = Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
         putExtra(Intent.EXTRA_EMAIL, arrayOf(FEEDBACK_EMAIL))
         putExtra(Intent.EXTRA_SUBJECT, subject)
@@ -2756,9 +2781,7 @@ private fun openEmailFeedback(context: Context, description: String, diagnostics
         appendLine("【最近同步诊断日志】")
         append(recentLogs)
     }
-    val mailtoUri = Uri.parse(
-        "mailto:$FEEDBACK_EMAIL?subject=${Uri.encode(subject)}&body=${Uri.encode(bodyText)}"
-    )
+    val mailtoUri = buildFeedbackMailtoUri(FEEDBACK_EMAIL, subject, bodyText)
     val intent = Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
         putExtra(Intent.EXTRA_EMAIL, arrayOf(FEEDBACK_EMAIL))
         putExtra(Intent.EXTRA_SUBJECT, subject)

@@ -103,16 +103,18 @@ class DailyAutoSyncWorker(
             }
             if (result is SyncResult.Success) {
                 appPrefs.lastAutoSyncMillis = System.currentTimeMillis()
-                // Auto-push updated own schedule if long-term sharing is enabled (never uploads notes)
-                if (appPrefs.autoShareMyScheduleEnabled &&
-                    credStore.myShareSyncId.isNotBlank() &&
-                    credStore.myShareWriteToken.isNotBlank()
+                // Auto-push updated own schedule if long-term sharing or paired sync is enabled (never uploads notes)
+                val deviceId = appPrefs.getOrCreateDeviceId()
+                val pushSyncId = credStore.myShareSyncId.ifBlank { appPrefs.partnerSyncId }
+                if ((appPrefs.autoShareMyScheduleEnabled || appPrefs.partnerBidirectionalShare) &&
+                    pushSyncId.isNotBlank()
                 ) {
                     ScheduleShareClient.pushSyncSchedule(
-                        syncId = credStore.myShareSyncId,
+                        syncId = pushSyncId,
                         writeToken = credStore.myShareWriteToken,
                         rawJson = result.schedule.rawJson,
-                        configuredBaseUrl = appPrefs.shareApiBaseUrl
+                        configuredBaseUrl = appPrefs.shareApiBaseUrl,
+                        deviceId = deviceId
                     )
                 }
             }
@@ -142,12 +144,13 @@ class DailyAutoSyncWorker(
         }
 
         // Pull subscribed partner schedule if bound to an 8-char syncId
-        val partnerSyncId = appPrefs.partnerSyncId
+        val partnerSyncId = appPrefs.partnerSyncId.ifBlank { credStore.myShareSyncId }
         if (partnerSyncId.isNotBlank()) {
             when (val partnerRes = ScheduleShareClient.fetchSyncSchedule(
                 syncId = partnerSyncId,
                 since = appPrefs.partnerUpdatedAt,
-                configuredBaseUrl = appPrefs.shareApiBaseUrl
+                configuredBaseUrl = appPrefs.shareApiBaseUrl,
+                deviceId = appPrefs.getOrCreateDeviceId()
             )) {
                 is PartnerSyncFetchResult.Updated -> {
                     if (repo.savePartnerJson(partnerRes.rawJson).isSuccess) {

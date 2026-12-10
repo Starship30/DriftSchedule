@@ -89,6 +89,7 @@ data class ScheduleUiState(
     val autoShareMyScheduleEnabled: Boolean = false,
     val myShareSyncId: String = "",
     val partnerSyncId: String = "",
+    val partnerPairStatus: String = "",
     val partnerShareStopped: Boolean = false,
     val generatedShareValue: String = "",
     val generatedShareIsShortCode: Boolean = false,
@@ -175,6 +176,7 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             autoShareMyScheduleEnabled = appPreferences.autoShareMyScheduleEnabled,
             myShareSyncId = credentialStore.myShareSyncId,
             partnerSyncId = appPreferences.partnerSyncId,
+            partnerPairStatus = appPreferences.partnerPairStatus,
             partnerShareStopped = appPreferences.partnerShareStopped,
             liquidGlassEnabled = appPreferences.liquidGlassEnabled,
             autoMuteEnabled = appPreferences.autoMuteEnabled,
@@ -470,15 +472,33 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             _uiState.update { it.copy(isSharingBusy = true) }
             val rawJson = _uiState.value.cached.rawJson
-            val result = ScheduleShareClient.createShareCode(rawJson, appPreferences.shareApiBaseUrl)
+            val deviceId = appPreferences.getOrCreateDeviceId()
+            val result = ScheduleShareClient.createShareCode(rawJson, appPreferences.shareApiBaseUrl, deviceId)
             when (result) {
                 is ShareCodeResult.ShortCode -> {
+                    val boundSyncCode = result.syncCode
+                    if (boundSyncCode.isNotBlank()) {
+                        credentialStore.myShareSyncId = boundSyncCode
+                        appPreferences.partnerSyncId = boundSyncCode
+                        appPreferences.partnerPairStatus = result.status.ifBlank { "pending" }
+                        appPreferences.autoShareMyScheduleEnabled = true
+                        appPreferences.partnerShareStopped = false
+                    }
                     _uiState.update {
                         it.copy(
                             isSharingBusy = false,
                             generatedShareValue = result.code,
                             generatedShareIsShortCode = true,
-                            snackbarMessage = "已生成 6 位邀请码 ${result.code}（24 小时内有效）。"
+                            myShareSyncId = if (boundSyncCode.isNotBlank()) boundSyncCode else it.myShareSyncId,
+                            partnerSyncId = if (boundSyncCode.isNotBlank()) boundSyncCode else it.partnerSyncId,
+                            partnerPairStatus = if (boundSyncCode.isNotBlank()) result.status.ifBlank { "pending" } else it.partnerPairStatus,
+                            autoShareMyScheduleEnabled = if (boundSyncCode.isNotBlank()) true else it.autoShareMyScheduleEnabled,
+                            partnerShareStopped = false,
+                            snackbarMessage = if (boundSyncCode.isNotBlank()) {
+                                "已生成 6 位邀请码 ${result.code}（已绑定长期同步码 $boundSyncCode，等待对方配对）。"
+                            } else {
+                                "已生成 6 位邀请码 ${result.code}（24 小时内有效）。"
+                            }
                         )
                     }
                 }
@@ -493,6 +513,67 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Lightweight poll called every 3s while Partner share screen is open (waiting for joiner B),
+     * and on schedule foreground refresh when a paired sync_code is bound.
+     */
+    suspend fun pollPairedSyncStatusOnce(): Boolean {
+        val syncId = appPreferences.partnerSyncId.ifBlank { credentialStore.myShareSyncId }
+        if (syncId.isBlank()) return false
+        val deviceId = appPreferences.getOrCreateDeviceId()
+        return when (val res = ScheduleShareClient.fetchSyncSchedule(
+            syncId = syncId,
+            since = appPreferences.partnerUpdatedAt,
+            configuredBaseUrl = appPreferences.shareApiBaseUrl,
+            deviceId = deviceId
+        )) {
+            is PartnerSyncFetchResult.Updated -> {
+                val saved = withContext(Dispatchers.IO) { repository.savePartnerJson(res.rawJson) }
+                saved.onSuccess { cachedPartner ->
+                    val wasPending = appPreferences.partnerPairStatus == "pending" || !_uiState.value.hasPartnerSchedule
+                    appPreferences.partnerSyncId = syncId
+                    appPreferences.partnerUpdatedAt = res.updatedAt
+                    appPreferences.partnerPairStatus = "paired"
+                    appPreferences.partnerShareStopped = false
+                    _uiState.update {
+                        it.copy(
+                            hasPartnerSchedule = true,
+                            partnerSchedule = cachedPartner.schedule,
+                            partnerSyncId = syncId,
+                            partnerPairStatus = "paired",
+                            partnerShareStopped = false,
+                            snackbarMessage = if (wasPending) {
+                                "双向配对成功！已同步搭子课表（${cachedPartner.schedule.courses.size} 组课程）。"
+                            } else it.snackbarMessage
+                        )
+                    }
+                    WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+                }
+                true
+            }
+            is PartnerSyncFetchResult.Pending -> {
+                if (appPreferences.partnerPairStatus != "pending") {
+                    appPreferences.partnerPairStatus = "pending"
+                    _uiState.update { it.copy(partnerPairStatus = "pending") }
+                }
+                false
+            }
+            is PartnerSyncFetchResult.NotModified -> {
+                if (appPreferences.partnerPairStatus != "paired" && _uiState.value.hasPartnerSchedule) {
+                    appPreferences.partnerPairStatus = "paired"
+                    _uiState.update { it.copy(partnerPairStatus = "paired") }
+                }
+                true
+            }
+            is PartnerSyncFetchResult.Stopped -> {
+                appPreferences.partnerShareStopped = true
+                _uiState.update { it.copy(partnerShareStopped = true) }
+                true
+            }
+            is PartnerSyncFetchResult.Error -> false
         }
     }
 
@@ -515,15 +596,22 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                 syncId = syncId,
                 writeToken = writeToken,
                 rawJson = rawJson,
-                configuredBaseUrl = appPreferences.shareApiBaseUrl
+                configuredBaseUrl = appPreferences.shareApiBaseUrl,
+                deviceId = appPreferences.getOrCreateDeviceId()
             )
             pushResult.onSuccess {
                 appPreferences.autoShareMyScheduleEnabled = true
+                if (appPreferences.partnerSyncId.isBlank()) {
+                    appPreferences.partnerSyncId = syncId
+                    appPreferences.partnerPairStatus = "pending"
+                }
                 _uiState.update {
                     it.copy(
                         isSharingBusy = false,
                         autoShareMyScheduleEnabled = true,
                         myShareSyncId = syncId,
+                        partnerSyncId = it.partnerSyncId.ifBlank { syncId },
+                        partnerPairStatus = it.partnerPairStatus.ifBlank { "pending" },
                         snackbarMessage = "已开启自动共享，8 位同步码：$syncId"
                     )
                 }
@@ -545,8 +633,13 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { it.copy(isSharingBusy = true) }
             val oldId = credentialStore.myShareSyncId
             val oldToken = credentialStore.myShareWriteToken
-            if (oldId.isNotBlank() && oldToken.isNotBlank()) {
-                ScheduleShareClient.deleteSyncSchedule(oldId, oldToken, appPreferences.shareApiBaseUrl)
+            if (oldId.isNotBlank()) {
+                ScheduleShareClient.deleteSyncSchedule(
+                    oldId,
+                    oldToken,
+                    appPreferences.shareApiBaseUrl,
+                    appPreferences.getOrCreateDeviceId()
+                )
             }
             val newId = ScheduleShareClient.generateSyncId()
             val newToken = ScheduleShareClient.generateWriteToken()
@@ -554,7 +647,8 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                 syncId = newId,
                 writeToken = newToken,
                 rawJson = _uiState.value.cached.rawJson,
-                configuredBaseUrl = appPreferences.shareApiBaseUrl
+                configuredBaseUrl = appPreferences.shareApiBaseUrl,
+                deviceId = appPreferences.getOrCreateDeviceId()
             )
             pushResult.onSuccess {
                 credentialStore.myShareSyncId = newId
@@ -585,10 +679,18 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { it.copy(isSharingBusy = true) }
             val oldId = credentialStore.myShareSyncId
             val oldToken = credentialStore.myShareWriteToken
-            if (oldId.isNotBlank() && oldToken.isNotBlank()) {
-                ScheduleShareClient.deleteSyncSchedule(oldId, oldToken, appPreferences.shareApiBaseUrl)
+            if (oldId.isNotBlank()) {
+                ScheduleShareClient.deleteSyncSchedule(
+                    oldId,
+                    oldToken,
+                    appPreferences.shareApiBaseUrl,
+                    appPreferences.getOrCreateDeviceId()
+                )
             }
             appPreferences.autoShareMyScheduleEnabled = false
+            if (appPreferences.partnerSyncId == oldId) {
+                appPreferences.partnerPairStatus = ""
+            }
             credentialStore.clearMyShareSyncCredentials()
             _uiState.update {
                 it.copy(
@@ -602,50 +704,27 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun pushMyScheduleSilentlyIfEnabled(rawJson: String) {
-        if (!appPreferences.autoShareMyScheduleEnabled) return
-        val syncId = credentialStore.myShareSyncId
+        val syncId = credentialStore.myShareSyncId.ifBlank { appPreferences.partnerSyncId }
+        if (syncId.isBlank()) return
+        if (!appPreferences.autoShareMyScheduleEnabled && !appPreferences.partnerBidirectionalShare) return
         val writeToken = credentialStore.myShareWriteToken
-        if (syncId.isBlank() || writeToken.isBlank()) return
+        val deviceId = appPreferences.getOrCreateDeviceId()
         viewModelScope.launch {
             ScheduleShareClient.pushSyncSchedule(
                 syncId = syncId,
                 writeToken = writeToken,
                 rawJson = rawJson,
-                configuredBaseUrl = appPreferences.shareApiBaseUrl
+                configuredBaseUrl = appPreferences.shareApiBaseUrl,
+                deviceId = deviceId
             )
         }
     }
 
     private fun pullPartnerSyncSilentlyIfSubscribed() {
-        val syncId = appPreferences.partnerSyncId
+        val syncId = appPreferences.partnerSyncId.ifBlank { credentialStore.myShareSyncId }
         if (syncId.isBlank()) return
         viewModelScope.launch {
-            when (val res = ScheduleShareClient.fetchSyncSchedule(
-                syncId = syncId,
-                since = appPreferences.partnerUpdatedAt,
-                configuredBaseUrl = appPreferences.shareApiBaseUrl
-            )) {
-                is PartnerSyncFetchResult.Updated -> {
-                    val saved = withContext(Dispatchers.IO) { repository.savePartnerJson(res.rawJson) }
-                    saved.onSuccess { cachedPartner ->
-                        appPreferences.partnerUpdatedAt = res.updatedAt
-                        appPreferences.partnerShareStopped = false
-                        _uiState.update {
-                            it.copy(
-                                hasPartnerSchedule = true,
-                                partnerSchedule = cachedPartner.schedule,
-                                partnerShareStopped = false
-                            )
-                        }
-                        WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
-                    }
-                }
-                is PartnerSyncFetchResult.Stopped -> {
-                    appPreferences.partnerShareStopped = true
-                    _uiState.update { it.copy(partnerShareStopped = true) }
-                }
-                else -> Unit
-            }
+            pollPairedSyncStatusOnce()
         }
     }
 
@@ -667,27 +746,45 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             _uiState.update { it.copy(isSharingBusy = true) }
 
+            val deviceId = appPreferences.getOrCreateDeviceId()
+
             if (ScheduleShareClient.isSyncId(trimmed)) {
                 val cleanId = trimmed.uppercase()
                 when (val res = ScheduleShareClient.fetchSyncSchedule(
                     syncId = cleanId,
                     since = 0L,
-                    configuredBaseUrl = appPreferences.shareApiBaseUrl
+                    configuredBaseUrl = appPreferences.shareApiBaseUrl,
+                    deviceId = deviceId
                 )) {
                     is PartnerSyncFetchResult.Updated -> {
                         val savedResult = withContext(Dispatchers.IO) { repository.savePartnerJson(res.rawJson) }
                         savedResult.onSuccess { saved ->
                             appPreferences.partnerSyncId = cleanId
                             appPreferences.partnerUpdatedAt = res.updatedAt
+                            appPreferences.partnerPairStatus = "paired"
                             appPreferences.partnerShareStopped = false
+                            if (appPreferences.partnerBidirectionalShare) {
+                                credentialStore.myShareSyncId = cleanId
+                                appPreferences.autoShareMyScheduleEnabled = true
+                                ScheduleShareClient.pushSyncSchedule(
+                                    syncId = cleanId,
+                                    writeToken = credentialStore.myShareWriteToken,
+                                    rawJson = _uiState.value.cached.rawJson,
+                                    configuredBaseUrl = appPreferences.shareApiBaseUrl,
+                                    deviceId = deviceId
+                                )
+                            }
                             _uiState.update {
                                 it.copy(
                                     isSharingBusy = false,
                                     hasPartnerSchedule = true,
                                     partnerSchedule = saved.schedule,
                                     partnerSyncId = cleanId,
+                                    myShareSyncId = if (appPreferences.partnerBidirectionalShare) cleanId else it.myShareSyncId,
+                                    autoShareMyScheduleEnabled = if (appPreferences.partnerBidirectionalShare) true else it.autoShareMyScheduleEnabled,
+                                    partnerPairStatus = "paired",
                                     partnerShareStopped = false,
-                                    snackbarMessage = "已绑定搭子课表（${saved.schedule.courses.size} 组课程），后续将自动同步。"
+                                    snackbarMessage = "已双向绑定搭子课表（${saved.schedule.courses.size} 组课程），后续将自动同步。"
                                 )
                             }
                             WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
@@ -696,6 +793,11 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                             _uiState.update {
                                 it.copy(isSharingBusy = false, snackbarMessage = "解析 TA 的课表失败：${err.message}")
                             }
+                        }
+                    }
+                    is PartnerSyncFetchResult.Pending -> {
+                        _uiState.update {
+                            it.copy(isSharingBusy = false, snackbarMessage = "该同步码尚未收到对方课表，请稍后重试。")
                         }
                     }
                     is PartnerSyncFetchResult.Stopped -> {
@@ -717,10 +819,71 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
 
-            val rawJsonResult: Result<String> = when {
-                ScheduleShareClient.isShortCode(trimmed) -> {
-                    ScheduleShareClient.fetchByShortCode(trimmed, appPreferences.shareApiBaseUrl)
+            if (ScheduleShareClient.isShortCode(trimmed)) {
+                val myRawJson = if (appPreferences.partnerBidirectionalShare) _uiState.value.cached.rawJson else ""
+                val redeemRes = ScheduleShareClient.redeemShareCode(
+                    code = trimmed,
+                    myRawJson = myRawJson,
+                    deviceId = deviceId,
+                    configuredBaseUrl = appPreferences.shareApiBaseUrl
+                )
+                redeemRes.onSuccess { redeemed ->
+                    val savedResult = withContext(Dispatchers.IO) { repository.savePartnerJson(redeemed.partnerScheduleJson) }
+                    savedResult.onSuccess { saved ->
+                        val syncCode = redeemed.syncCode
+                        if (syncCode.isNotBlank()) {
+                            appPreferences.partnerSyncId = syncCode
+                            appPreferences.partnerUpdatedAt = redeemed.partnerUpdatedAt
+                            appPreferences.partnerPairStatus = "paired"
+                            appPreferences.partnerShareStopped = false
+                            if (appPreferences.partnerBidirectionalShare) {
+                                credentialStore.myShareSyncId = syncCode
+                                appPreferences.autoShareMyScheduleEnabled = true
+                                // Ensure B's latest schedule is always pushed into B's slot
+                                ScheduleShareClient.pushSyncSchedule(
+                                    syncId = syncCode,
+                                    writeToken = credentialStore.myShareWriteToken,
+                                    rawJson = _uiState.value.cached.rawJson,
+                                    configuredBaseUrl = appPreferences.shareApiBaseUrl,
+                                    deviceId = deviceId
+                                )
+                            }
+                        } else {
+                            appPreferences.clearPartnerSubscription()
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isSharingBusy = false,
+                                hasPartnerSchedule = true,
+                                partnerSchedule = saved.schedule,
+                                partnerSyncId = syncCode,
+                                myShareSyncId = if (syncCode.isNotBlank() && appPreferences.partnerBidirectionalShare) syncCode else it.myShareSyncId,
+                                autoShareMyScheduleEnabled = if (syncCode.isNotBlank() && appPreferences.partnerBidirectionalShare) true else it.autoShareMyScheduleEnabled,
+                                partnerPairStatus = if (syncCode.isNotBlank()) "paired" else "",
+                                partnerShareStopped = false,
+                                snackbarMessage = if (syncCode.isNotBlank()) {
+                                    "双向配对成功！已导入搭子课表（${saved.schedule.courses.size} 组课程），同步码 $syncCode。"
+                                } else {
+                                    "已导入搭子课表（${saved.schedule.courses.size} 组课程），可在课表顶栏或小组件中切换。"
+                                }
+                            )
+                        }
+                        WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+                        onSuccess()
+                    }.onFailure { err ->
+                        _uiState.update {
+                            it.copy(isSharingBusy = false, snackbarMessage = "解析 TA 的课表失败：${err.message}")
+                        }
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(isSharingBusy = false, snackbarMessage = "拉取失败：${err.message}")
+                    }
                 }
+                return@launch
+            }
+
+            val rawJsonResult: Result<String> = when {
                 ScheduleShareClient.isOfflineToken(trimmed) -> {
                     withContext(Dispatchers.IO) { ScheduleShareClient.decodeLocalToken(trimmed) }
                 }
@@ -1454,8 +1617,12 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun wipeAccountDataInMemoryAndDisk() {
-        syncClient.clearInMemorySession()
+    private fun wipeAccountDataInMemoryAndDisk(preserveCasCookies: Boolean = false) {
+        if (preserveCasCookies) {
+            syncClient.clearNonCasSession()
+        } else {
+            syncClient.clearInMemorySession()
+        }
         utilityClient.clearInMemorySession()
         credentialStore.clearWebVpnSession()
         utilityRepository.clear()
@@ -1596,9 +1763,10 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         val existingMobile = credentialStore.getCredentials().mobile
         val isSwitchingMobile = existingMobile.isNotBlank() && cleanMobile != existingMobile
         if (isSwitchingMobile) {
-            wipeAccountDataInMemoryAndDisk()
+            wipeAccountDataInMemoryAndDisk(preserveCasCookies = true)
         } else {
-            syncClient.clearInMemorySession()
+            // Preserve CAS (hscas.hstc.edu.cn) cookies obtained during smsInit -> smsSend!
+            syncClient.clearNonCasSession()
             utilityClient.clearInMemorySession()
         }
 
@@ -1635,11 +1803,16 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                     WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
                 }
                 is SyncResult.Failure -> {
+                    if (result.code == "session_reset") {
+                        smsNonce = ""
+                        smsCountdownJob?.cancel()
+                    }
                     _uiState.update {
                         it.copy(
                             isOfflineMode = result.code in NETWORK_FAILURE_CODES,
                             isSyncing = false,
                             syncProgress = "",
+                            smsCooldownSeconds = if (result.code == "session_reset") 0 else it.smsCooldownSeconds,
                             snackbarMessage = "登录未完成：${result.message}"
                         )
                     }
@@ -1654,42 +1827,28 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
      * - On external network failure, silently switches status indicator to "离线模式" with NO popup/snackbar.
      * - Automatically falls back to remoteJsonUrl if configured.
      */
-    /** Awaits pulling partner schedule from /api/drift/sync before unified widget redraw. */
+    /** Awaits bidirectional sync (push own slot + pull partner slot) before unified widget redraw. */
     private suspend fun pullPartnerSyncAwait() {
-        val partnerSyncId = appPreferences.partnerSyncId
-        if (partnerSyncId.isBlank()) return
-        when (val res = ScheduleShareClient.fetchSyncSchedule(
-            syncId = partnerSyncId,
-            since = appPreferences.partnerUpdatedAt,
-            configuredBaseUrl = appPreferences.shareApiBaseUrl
-        )) {
-            is PartnerSyncFetchResult.Updated -> {
-                val saved = withContext(Dispatchers.IO) { repository.savePartnerJson(res.rawJson) }
-                saved.onSuccess { cachedPartner ->
-                    appPreferences.partnerUpdatedAt = res.updatedAt
-                    appPreferences.partnerShareStopped = false
-                    _uiState.update {
-                        it.copy(
-                            hasPartnerSchedule = true,
-                            partnerSchedule = cachedPartner.schedule,
-                            partnerShareStopped = false
-                        )
-                    }
-                }
-            }
-            is PartnerSyncFetchResult.Stopped -> {
-                appPreferences.partnerShareStopped = true
-                _uiState.update { it.copy(partnerShareStopped = true) }
-            }
-            else -> Unit
+        val syncId = appPreferences.partnerSyncId.ifBlank { credentialStore.myShareSyncId }
+        if (syncId.isBlank()) return
+        val deviceId = appPreferences.getOrCreateDeviceId()
+        if (appPreferences.autoShareMyScheduleEnabled || appPreferences.partnerBidirectionalShare) {
+            ScheduleShareClient.pushSyncSchedule(
+                syncId = syncId,
+                writeToken = credentialStore.myShareWriteToken,
+                rawJson = _uiState.value.cached.rawJson,
+                configuredBaseUrl = appPreferences.shareApiBaseUrl,
+                deviceId = deviceId
+            )
         }
+        pollPairedSyncStatusOnce()
     }
 
     fun triggerSilentStartupSyncIfNeeded() {
         if (_uiState.value.isSyncing) return
         val hasCampus = credentialStore.getCredentials().isConfigured && !credentialStore.authBlocked
         val remoteUrl = appPreferences.remoteJsonUrl
-        val hasPartnerSync = appPreferences.partnerSyncId.isNotBlank()
+        val hasPartnerSync = appPreferences.partnerSyncId.isNotBlank() || credentialStore.myShareSyncId.isNotBlank()
         if (!hasCampus && remoteUrl.isBlank()) {
             if (hasPartnerSync) {
                 viewModelScope.launch {
