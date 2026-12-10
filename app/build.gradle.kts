@@ -4,7 +4,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 2
+// Semantic versioning: versionCode = major * 10000 + minor * 100 + patch (e.g. 1.2.0 -> 10200)
+val appVersionMajor = 1
+val appVersionMinor = 2
+val appVersionPatch = 0
+val appVersionCode = appVersionMajor * 10000 + appVersionMinor * 100 + appVersionPatch
+val appVersionName = "$appVersionMajor.$appVersionMinor.$appVersionPatch"
 val fixedKeystoreFile = rootProject.file("signing/drift-debug.keystore")
 
 android {
@@ -15,8 +20,8 @@ android {
         applicationId = "com.drift.schedule"
         minSdk = 26
         targetSdk = 35
-        versionCode = ciRunNumber
-        versionName = "1.2.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         vectorDrawables {
             useSupportLibrary = true
