@@ -1330,9 +1330,9 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
         appPreferences.partnerBidirectionalShare = bidirectional
         _uiState.update { it.copy(partnerBidirectionalShare = bidirectional) }
         if (bidirectional && !_uiState.value.autoShareMyScheduleEnabled) {
-            setAutoShareMyScheduleEnabled(true)
+            setAutoShareMySchedule(true)
         } else if (!bidirectional && _uiState.value.autoShareMyScheduleEnabled && _uiState.value.hasPartnerSchedule) {
-            setAutoShareMyScheduleEnabled(false)
+            setAutoShareMySchedule(false)
         }
     }
 

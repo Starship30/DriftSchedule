@@ -1341,10 +1341,9 @@ private fun ScheduleMainPage(
                             }
                         } else emptyList()
 
-                        val mergedDayRows: List<Pair<CourseEvent, Boolean>> = remember(targetDayCourses, partnerOnlyCourses) {
+                        val mergedDayRows: List<Pair<CourseEvent, Boolean>> =
                             (targetDayCourses.map { it to false } + partnerOnlyCourses.map { it to true })
                                 .sortedBy { it.first.start }
-                        }
 
                         items(
                             items = mergedDayRows,

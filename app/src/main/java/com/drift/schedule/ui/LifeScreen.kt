@@ -308,7 +308,8 @@ fun LifeScreen(
                     }
 
                     // Compact Campus Network Details Card (hidden when student has no paid campus net plan)
-                    if (netFee != null && !isUnpaidNet && (netFee.usedFlowGbText.isNotBlank() || netFee.maxOnlineCount > 0)) {
+                    val isUnpaidNetCard = netFee != null && netFee.expireDate.isBlank() && netFee.planName == "未开通套餐"
+                    if (netFee != null && !isUnpaidNetCard && (netFee.usedFlowGbText.isNotBlank() || netFee.maxOnlineCount > 0)) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
