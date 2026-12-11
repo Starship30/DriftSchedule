@@ -99,8 +99,10 @@ data class ParsedSchedule(
             }
             .mapNotNull { c ->
                 val range = ranges.firstOrNull { it.startSection == c.startSection && it.endSection == c.endSection }
-                var startMin = periods[c.startSection]?.startMinutes ?: DEFAULT_COLLEGE_PERIODS[c.startSection]?.startMinutes ?: -1
-                var endMin = periods[c.endSection]?.endMinutes ?: DEFAULT_COLLEGE_PERIODS[c.endSection]?.endMinutes ?: -1
+                var startMin = periods[c.startSection]?.takeIf { it.startMinutes >= 0 }?.startMinutes
+                    ?: DEFAULT_COLLEGE_PERIODS[c.startSection]?.startMinutes ?: -1
+                var endMin = periods[c.endSection]?.takeIf { it.endMinutes > 0 }?.endMinutes
+                    ?: DEFAULT_COLLEGE_PERIODS[c.endSection]?.endMinutes ?: -1
                 if (startMin < 0 || endMin < 0) {
                     if (range != null) {
                         startMin = range.startMinutes

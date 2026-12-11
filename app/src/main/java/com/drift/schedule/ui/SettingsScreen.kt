@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,6 +49,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -1320,19 +1323,18 @@ private fun ScheduleDataSettingsContent(
     var manualStartInput by remember(schedule.semesterStart) {
         mutableStateOf(schedule.semesterStart.toString())
     }
+    var showCustomPeriodsDialog by remember { mutableStateOf(false) }
 
     IosSettingsSection(title = "导入、导出与同步") {
         IosNavigationRow(
             icon = IosIcons.ArrowDownCircle,
             title = "导入与订阅课表",
-            subtitle = if (state.remoteJsonUrl.isNotBlank()) "已配置远程订阅 · 支持剪贴板与本地文件" else "剪贴板导入 / 选择 .json 文件 / 远程订阅链接（自动解析 overrides）",
             onClick = onOpenImportSheet
         )
         HorizontalDivider(thickness = 0.5.dp, color = palette.separator, modifier = Modifier.padding(vertical = 6.dp))
         IosNavigationRow(
             icon = IosIcons.DocOnDoc,
             title = "复制合并课表 JSON",
-            subtitle = "导出教务底表 + 本地 overrides 覆写层，可与 iOS 端完整互通",
             onClick = {
                 val exported = viewModel.exportMergedScheduleJson()
                 clipboard.setText(AnnotatedString(exported))
@@ -1343,16 +1345,37 @@ private fun ScheduleDataSettingsContent(
         IosNavigationRow(
             icon = IosIcons.ArrowClockwise,
             title = "全量同步整学期课表",
-            subtitle = "常规刷新仅从本周拉取以提速；点击此处强制重拉第 1 周至学期末",
             onClick = { viewModel.syncFullSemesterNow() }
+        )
+        HorizontalDivider(thickness = 0.5.dp, color = palette.separator, modifier = Modifier.padding(vertical = 6.dp))
+        IosNavigationRow(
+            icon = IosIcons.Calendar,
+            title = "节数自定义时间",
+            subtitle = if (state.hasCustomPeriods) "已自定义" else "学校默认",
+            onClick = { showCustomPeriodsDialog = true }
         )
     }
 
-    IosSettingsSection(title = "手动调整管理（overrides · ${state.overrides.size} 条）") {
+    if (showCustomPeriodsDialog) {
+        CustomPeriodsEditorDialog(
+            currentPeriods = schedule.periods,
+            onDismiss = { showCustomPeriodsDialog = false },
+            onResetDefault = {
+                viewModel.resetCustomPeriods()
+                showCustomPeriodsDialog = false
+            },
+            onSave = { updated ->
+                viewModel.saveCustomPeriods(updated)
+                showCustomPeriodsDialog = false
+            }
+        )
+    }
+
+    IosSettingsSection(title = "手动调整管理（${state.overrides.size} 条）") {
         if (state.overrides.isEmpty()) {
             Text(
-                text = "暂无本地调课、改名、停课或自建日程。长按日视图课程卡或在周网格长按拖拽即可添加。",
-                fontSize = 12.sp,
+                text = "暂无手动调整",
+                fontSize = 13.sp,
                 color = palette.textSecondary
             )
         } else {
@@ -1517,20 +1540,13 @@ private fun PartnerSettingsContent(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "自动共享我的课表",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textPrimary
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "生成 8 位专属同步码，课表更新时自动推送给 TA（绝不上传个人备注）。",
-                    fontSize = 12.sp,
-                    color = palette.textSecondary
-                )
-            }
+            Text(
+                text = "自动共享我的课表",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
             Spacer(modifier = Modifier.width(12.dp))
             IosSwitch(
                 checked = state.autoShareMyScheduleEnabled,
@@ -1799,20 +1815,13 @@ private fun NotificationsSettingsContent(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "上课提醒",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textPrimary
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "上课前 ${state.classReminderLeadMinutes} 分钟弹出横幅/悬浮窗提醒教室与开课时间。",
-                    fontSize = 12.sp,
-                    color = palette.textSecondary
-                )
-            }
+            Text(
+                text = "上课提醒",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
             Spacer(modifier = Modifier.width(12.dp))
             IosSwitch(
                 checked = state.classReminderEnabled,
@@ -1867,20 +1876,13 @@ private fun NotificationsSettingsContent(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "上课自动静音",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textPrimary
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "上课时自动切为震动静音（不触发勿扰，消息正常接收），下课自动恢复原音量。",
-                    fontSize = 12.sp,
-                    color = palette.textSecondary
-                )
-            }
+            Text(
+                text = "上课自动静音",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
             Spacer(modifier = Modifier.width(12.dp))
             IosSwitch(
                 checked = state.autoMuteEnabled,
@@ -1896,20 +1898,13 @@ private fun NotificationsSettingsContent(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "课中实时进度通知",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textPrimary
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "在锁屏与通知栏实时显示当前课程进度与下课倒计时（支持标准实况窗的系统将自动折叠展示）。",
-                    fontSize = 12.sp,
-                    color = palette.textSecondary
-                )
-            }
+            Text(
+                text = "课中实时进度通知",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
             Spacer(modifier = Modifier.width(12.dp))
             IosSwitch(
                 checked = state.ongoingStatusNotificationEnabled,
@@ -1935,24 +1930,13 @@ private fun NotificationsSettingsContent(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "顶部悬浮窗提醒",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textPrimary
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = if (hasOverlayPerm) {
-                        "上课、考前、水电预警与出分时在屏幕顶部弹出轻量卡片（6 秒自动收起，零后台常驻）。"
-                    } else {
-                        "需授予「显示在其他应用上层」权限，开启后提醒将在顶部弹出悬浮卡片，点击直达对应页面。"
-                    },
-                    fontSize = 12.sp,
-                    color = palette.textSecondary
-                )
-            }
+            Text(
+                text = "顶部悬浮窗提醒",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
             Spacer(modifier = Modifier.width(12.dp))
             IosSwitch(
                 checked = state.floatingNotificationEnabled && hasOverlayPerm,
@@ -2016,15 +2000,12 @@ private fun NotificationsSettingsContent(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("考前提醒", fontSize = 15.sp, color = palette.textPrimary)
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "考前 1 天 20:00 与考前 45 分钟推送考场与座位提醒",
-                    fontSize = 12.sp,
-                    color = palette.textSecondary
-                )
-            }
+            Text(
+                text = "考前提醒",
+                fontSize = 15.sp,
+                color = palette.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
             Spacer(modifier = Modifier.width(12.dp))
             IosSwitch(
                 checked = state.examReminderEnabled,
@@ -2049,15 +2030,12 @@ private fun NotificationsSettingsContent(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("新出成绩提醒", fontSize = 15.sp, color = palette.textPrimary)
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "后台自动同步检测到新发布科目成绩时立即通知（首次同步不刷屏）",
-                    fontSize = 12.sp,
-                    color = palette.textSecondary
-                )
-            }
+            Text(
+                text = "新出成绩提醒",
+                fontSize = 15.sp,
+                color = palette.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
             Spacer(modifier = Modifier.width(12.dp))
             IosSwitch(
                 checked = state.gradeAlertEnabled,
@@ -2136,21 +2114,13 @@ private fun AppearanceSettingsContent(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "液态玻璃效果",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textPrimary
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                val hint = when {
-                    !LiquidGlassSupport.isAgslSupported -> "需 Android 13+ 支持实时透镜折射，当前已平滑降级为纯色卡片。"
-                    state.liquidGlassEnabled -> "已开启顶栏、底栏与全部桌面小组件的通透液态玻璃材质。"
-                    else -> "已关闭，切换为原生纯色圆角卡片。"
-                }
-                Text(text = hint, fontSize = 12.sp, color = palette.textSecondary)
-            }
+            Text(
+                text = "液态玻璃效果",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
             Spacer(modifier = Modifier.width(12.dp))
             IosSwitch(
                 checked = state.liquidGlassEnabled,
@@ -2792,6 +2762,128 @@ private fun openEmailFeedback(context: Context, description: String, diagnostics
         context.startActivity(intent)
         true
     }.getOrDefault(false)
+}
+
+@Composable
+private fun CustomPeriodsEditorDialog(
+    currentPeriods: Map<Int, com.drift.schedule.data.PeriodTime>,
+    onDismiss: () -> Unit,
+    onResetDefault: () -> Unit,
+    onSave: (Map<Int, com.drift.schedule.data.PeriodTime>) -> Unit
+) {
+    val palette = LocalGlassPalette.current
+    val context = LocalContext.current
+    val editable = remember(currentPeriods) {
+        mutableStateMapOf<Int, com.drift.schedule.data.PeriodTime>().apply {
+            for (n in 1..12) {
+                val base = currentPeriods[n]?.takeIf { it.startMinutes >= 0 && it.endMinutes > it.startMinutes }
+                    ?: com.drift.schedule.data.DEFAULT_COLLEGE_PERIODS[n]
+                    ?: com.drift.schedule.data.PeriodTime(n, 8 * 60 + (n - 1) * 55, 8 * 60 + (n - 1) * 55 + 45)
+                this[n] = base
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.solidCard,
+        title = {
+            Text(
+                text = "节数自定义时间",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for (n in 1..12) {
+                    val pt = editable[n] ?: continue
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "第 $n 节",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary,
+                            modifier = Modifier.width(56.dp)
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    android.app.TimePickerDialog(
+                                        context,
+                                        { _, h, m ->
+                                            val newStart = h * 60 + m
+                                            val cur = editable[n] ?: pt
+                                            val newEnd = if (cur.endMinutes <= newStart) (newStart + 45).coerceAtMost(23 * 60 + 59) else cur.endMinutes
+                                            editable[n] = cur.copy(startMinutes = newStart, endMinutes = newEnd)
+                                        },
+                                        pt.startMinutes / 60,
+                                        pt.startMinutes % 60,
+                                        true
+                                    ).show()
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(com.drift.schedule.data.formatMinutes(pt.startMinutes), fontSize = 13.sp)
+                            }
+                            Text("–", color = palette.textSecondary)
+                            FilledTonalButton(
+                                onClick = {
+                                    android.app.TimePickerDialog(
+                                        context,
+                                        { _, h, m ->
+                                            val newEnd = h * 60 + m
+                                            val cur = editable[n] ?: pt
+                                            if (newEnd > cur.startMinutes) {
+                                                editable[n] = cur.copy(endMinutes = newEnd)
+                                            } else {
+                                                Toast.makeText(context, "下课时间须晚于上课时间", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        pt.endMinutes / 60,
+                                        pt.endMinutes % 60,
+                                        true
+                                    ).show()
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(com.drift.schedule.data.formatMinutes(pt.endMinutes), fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onResetDefault) {
+                    Text("恢复默认", color = palette.danger)
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("取消", color = palette.textSecondary)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(editable.toMap()) }) {
+                Text("保存", fontWeight = FontWeight.SemiBold, color = palette.accent)
+            }
+        }
+    )
 }
 
 @Composable

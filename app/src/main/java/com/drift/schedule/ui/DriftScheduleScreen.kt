@@ -2506,7 +2506,8 @@ private fun WeekGridScheduleCard(
                         .fillMaxHeight()
                 ) {
                     for (p in 1..maxSection) {
-                        val pt = schedule.periods[p] ?: DEFAULT_COLLEGE_PERIODS[p]
+                        val pt = schedule.periods[p]?.takeIf { it.startMinutes >= 0 && it.endMinutes > it.startMinutes }
+                            ?: DEFAULT_COLLEGE_PERIODS[p]
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

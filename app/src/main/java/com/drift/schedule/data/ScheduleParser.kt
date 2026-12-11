@@ -13,8 +13,10 @@ object ScheduleParser {
     const val DEFAULT_SEMESTER_START = "2026-09-07"
     const val MAX_CACHE_BYTES = 8 * 1024 * 1024
 
+    // Official HSTC 1–12 period start minutes verified from JWXT HAR:
+    // 07:50, 08:45, 09:50, 10:45, 11:40, 14:00, 14:55, 16:00, 16:55, 19:15, 20:10, 21:05
     private val DEFAULT_PERIOD_STARTS = intArrayOf(
-        480, 535, 600, 655, 840, 895, 960, 1015, 1140, 1195
+        470, 525, 590, 645, 700, 840, 895, 960, 1015, 1155, 1210, 1265
     )
 
     private val DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
@@ -237,13 +239,14 @@ object ScheduleParser {
                     starts[r.startSection] = r.startMinutes
                     ends[r.endSection] = r.endMinutes
                 }
-                for (n in 1..maximum) {
+                for (n in 1..maxOf(maximum, 12)) {
                     val s = starts[n]
                     val e = ends[n]
-                    if (s != null && e != null) {
-                        periodsList.add(Triple(n, formatMinutes(s), formatMinutes(e)))
-                    } else {
-                        periodsList.add(Triple(n, "", ""))
+                    val fallback = DEFAULT_COLLEGE_PERIODS[n]
+                    when {
+                        s != null && e != null -> periodsList.add(Triple(n, formatMinutes(s), formatMinutes(e)))
+                        fallback != null -> periodsList.add(Triple(n, formatMinutes(fallback.startMinutes), formatMinutes(fallback.endMinutes)))
+                        else -> periodsList.add(Triple(n, "", ""))
                     }
                 }
             }
@@ -314,10 +317,10 @@ object ScheduleParser {
             val maxNumber = maxOf(0, parsedCourses.maxOfOrNull { it.endSection } ?: 0)
             if (maxNumber > lookup.size) {
                 var lastEnd = maxOf(470, lookup.values.maxOfOrNull { it.endMinutes } ?: 470)
-                val extendedStarts = DEFAULT_PERIOD_STARTS + intArrayOf(1250, 1305)
+                val extendedStarts = DEFAULT_PERIOD_STARTS
                 for (n in 1..maxNumber) {
                     if (!lookup.containsKey(n)) {
-                        var a = if (n <= 12) maxOf(extendedStarts[n - 1], lastEnd + 5) else lastEnd + 10
+                        var a = if (n <= extendedStarts.size) maxOf(extendedStarts[n - 1], lastEnd + 5) else lastEnd + 10
                         if (a > 1420) a = minOf(1434, lastEnd + 1)
                         val b = minOf(1439, a + 45)
                         lookup[n] = PeriodTime(n, a, b)

@@ -111,6 +111,7 @@ data class ScheduleUiState(
     val widgetBgDimAlpha: Float = 0.28f,
     val accountAvatarVersion: Long = 0L,
     val hasManualSemesterStartOverride: Boolean = false,
+    val hasCustomPeriods: Boolean = false,
     val isOfflineMode: Boolean = false,
     val isSyncing: Boolean = false,
     val syncProgress: String = "",
@@ -191,7 +192,8 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
             widgetBgDimAlpha = appPreferences.widgetBgDimAlpha,
             accountAvatarVersion = File(application.filesDir, ACCOUNT_AVATAR_FILE).takeIf { it.exists() }?.lastModified() ?: 0L,
             hasManualSemesterStartOverride = repository.hasSemesterStartOverride() ||
-                appPreferences.manualSemesterStartOverride != null
+                appPreferences.manualSemesterStartOverride != null,
+            hasCustomPeriods = repository.hasCustomPeriods()
         )
     )
     val uiState: StateFlow<ScheduleUiState> = _uiState.asStateFlow()
@@ -464,6 +466,42 @@ class ScheduleViewModel(application: Application) : AndroidViewModel(application
                 shareApiBaseUrl = normalized,
                 snackbarMessage = if (trimmed.isEmpty()) "已恢复默认中转服务器地址。" else "已保存中转服务器地址。"
             )
+        }
+    }
+
+    fun saveCustomPeriods(periods: Map<Int, com.drift.schedule.data.PeriodTime>) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repository.saveCustomPeriods(periods) }
+            val reloaded = withContext(Dispatchers.IO) { repository.loadSchedule() }
+            val reloadedPartner = withContext(Dispatchers.IO) { repository.loadPartnerScheduleOrNull() }
+            _uiState.update {
+                it.copy(
+                    cached = reloaded,
+                    partnerSchedule = reloadedPartner,
+                    hasCustomPeriods = true,
+                    snackbarMessage = "已保存自定义节次时间"
+                )
+            }
+            ClassAutomationManager.evaluateAndSchedule(getApplication())
+            WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
+        }
+    }
+
+    fun resetCustomPeriods() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repository.clearCustomPeriods() }
+            val reloaded = withContext(Dispatchers.IO) { repository.loadSchedule() }
+            val reloadedPartner = withContext(Dispatchers.IO) { repository.loadPartnerScheduleOrNull() }
+            _uiState.update {
+                it.copy(
+                    cached = reloaded,
+                    partnerSchedule = reloadedPartner,
+                    hasCustomPeriods = false,
+                    snackbarMessage = "已恢复学校默认作息时间"
+                )
+            }
+            ClassAutomationManager.evaluateAndSchedule(getApplication())
+            WidgetRefreshScheduler.refreshNowAndScheduleNext(getApplication())
         }
     }
 
