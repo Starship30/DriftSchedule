@@ -2991,7 +2991,7 @@ private fun IosInsetDivider() {
 private fun IosNavigationRow(
     icon: ImageVector,
     title: String,
-    subtitle: String,
+    subtitle: String = "",
     onClick: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
@@ -3025,11 +3025,13 @@ private fun IosNavigationRow(
                 fontWeight = FontWeight.Medium,
                 color = palette.textPrimary
             )
-            Text(
-                text = subtitle,
-                fontSize = 12.sp,
-                color = palette.textSecondary
-            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = palette.textSecondary
+                )
+            }
         }
         Icon(
             imageVector = IosIcons.ChevronRight,
