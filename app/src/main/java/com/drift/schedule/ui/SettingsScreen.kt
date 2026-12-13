@@ -2649,6 +2649,21 @@ private fun FeedbackSettingsContent() {
             Spacer(modifier = Modifier.width(6.dp))
             Text("通过邮件发送反馈", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         }
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = {
+                clipboard.setText(AnnotatedString(buildFullReportText()))
+                Toast.makeText(context, "已复制完整反馈与诊断日志", Toast.LENGTH_SHORT).show()
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Icon(IosIcons.DocOnDoc, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("一键复制完整反馈与诊断日志", fontSize = 14.sp)
+        }
 
         if (mailFallbackVisible) {
             Spacer(modifier = Modifier.height(12.dp))
@@ -2683,10 +2698,10 @@ private fun FeedbackSettingsContent() {
 }
 
 private fun buildFeedbackMailtoUri(email: String, subject: String, bodyText: String): Uri {
-    // Full URL encoding via Uri.encode; also replace raw '&' in the URI body with full-width '＆'
-    // so Android OEM mail clients using MailTo.parse() (which decodes schemeSpecificPart before splitting '&')
-    // never truncate diagnostic logs after '[CAS] POST ...?a=<redacted>&b=<redacted>'.
-    val uriSafeBody = bodyText.replace("&", "＆")
+    // Full URL encoding via Uri.encode; also replace '&' and '=' in the URI body so Android OEM mail
+    // clients (Xiaomi Mail / MailTo.parse) that decode schemeSpecificPart before splitting '&'/'='
+    // never truncate diagnostic logs after '[ZHNY] ... vpn=true'.
+    val uriSafeBody = bodyText.replace("&", "＆").replace("=", "：")
     val encodedSubject = Uri.encode(subject)
     val encodedBody = Uri.encode(uriSafeBody)
     return Uri.parse("mailto:$email?subject=$encodedSubject&body=$encodedBody")
