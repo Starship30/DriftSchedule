@@ -708,6 +708,19 @@ class UtilitySyncClient(
             return if (afterHash.isNotEmpty() && afterHash.all { it.isDigit() }) afterHash else ""
         }
 
+        fun matchesRoomToken(text: String, targetBase: String, targetDigits: String): Boolean {
+            if (text.isBlank()) return false
+            val candBase = normBase(text)
+            if (targetBase.isNotBlank() && candBase.equals(targetBase, ignoreCase = true)) return true
+            if (targetDigits.isNotEmpty()) {
+                // Digit-boundary match: "1栋302空调" / "南二C栋206空调末端电表" matches "302"/"206",
+                // while "1302空调" does NOT falsely match "302"!
+                val boundaryRegex = Regex("(?<!\\d)${Regex.escape(targetDigits)}(?!\\d)")
+                if (boundaryRegex.containsMatchIn(text)) return true
+            }
+            return false
+        }
+
         fun matchesAcRoom(
             candidateId: String,
             candidateName: String,
@@ -717,19 +730,11 @@ class UtilitySyncClient(
         ): Boolean {
             if (candidateId.isBlank() || candidateId == baseRoomId) return false
             val combinedHint = "$candidateName $extraHint"
-            if (!combinedHint.contains("空调") && !combinedHint.contains("末端") && !combinedHint.contains("00100BB02")) {
+            if (!combinedHint.contains("空调") && !combinedHint.contains("末端") && !combinedHint.contains("冷") && !combinedHint.contains("00100BB02")) {
                 return false
             }
-            val candBase = normBase(candidateName)
-            if (candBase.equals(targetBase, ignoreCase = true)) return true
-            if (targetDigits.isNotEmpty() && digitsOnly(candBase) == targetDigits) return true
-            if (extraHint.isNotBlank() && targetDigits.isNotEmpty()) {
-                val hintDigits = digitsOnly(extraHint)
-                if (hintDigits.contains(targetDigits) && (extraHint.contains("${targetDigits}空调") || extraHint.contains("${targetBase}空调"))) {
-                    return true
-                }
-            }
-            return false
+            return matchesRoomToken(candidateName, targetBase, targetDigits) ||
+                matchesRoomToken(extraHint, targetBase, targetDigits)
         }
 
         // Step 1: Fetch area_id, building_id, floor, room_name for baseRoomId
@@ -762,25 +767,17 @@ class UtilitySyncClient(
         val targetBase = normBase(roomName)
         val targetDigits = digitsOnly(targetBase)
         val compositeBuildingId = if (areaId.isNotBlank() && buildingId.isNotBlank()) "$areaId#$buildingId" else buildingId
-        SyncDiagnosticLog.log("ZHNY-AC", "meta baseId:$baseRoomId area:$areaId bldg:$buildingId fl:$floorVal target:$targetBase")
+        SyncDiagnosticLog.log("ZHNY-AC", "meta base:$baseRoomId a:$areaId b:$buildingId fl:$floorVal tgt:$targetBase")
         if (targetBase.isBlank() && targetDigits.isBlank()) return null
 
-        // Step 2: /se/commonTree/getAreaBuildingRoomEqptTree
-        // Verified from live log: treeType=4 stops at Building level (id="0110#39", name="1栋"),
-        // while treeType=5 / 6 descend into Rooms & Equipment!
-        val treeQueries = buildList {
-            if (areaId.isNotBlank()) {
-                add(Triple(areaId, "001", 5))
-                add(Triple(areaId, "", 5))
-                add(Triple(areaId, "001", 6))
-                add(Triple(areaId, "", 6))
-            }
-            add(Triple("01", "001", 5))
-            add(Triple("01", "", 5))
+        // Step 2: Single fast call to /se/commonTree/getAreaBuildingRoomEqptTree (treeType=6 for areaId, c=001)
+        // Verified from live log: treeType=6 returns all Rooms & Electricity Meters in the area (~13k nodes)
+        val treeAreas = buildList {
+            if (areaId.isNotBlank()) add(areaId) else add("01")
         }
-        for ((qArea, qCat, tType) in treeQueries) {
+        for (qArea in treeAreas) {
             val found = runCatching {
-                val form = "isLinkUser=0&categoryIds=${URLEncoder.encode(qCat, "UTF-8")}&areaId=${URLEncoder.encode(qArea, "UTF-8")}&treeType=$tType&orgIds=&isSystemSign=true"
+                val form = "isLinkUser=0&categoryIds=001&areaId=${URLEncoder.encode(qArea, "UTF-8")}&treeType=6&orgIds=&isSystemSign=true"
                 val raw = postZhnyForm(
                     path = "/se/commonTree/getAreaBuildingRoomEqptTree",
                     formBody = form,
@@ -789,75 +786,128 @@ class UtilitySyncClient(
                 )
                 val root = JSONObject(raw)
                 val arr = root.optJSONArray("value") ?: root.optJSONArray("data") ?: return@runCatching null
-                val sample = arr.optJSONObject(arr.length() - 1)?.let { "${it.opt("id")}|p:${it.opt("pId")}/${it.optString("name", "").take(12)}" }.orEmpty()
-                SyncDiagnosticLog.log("ZHNY-AC", "tree a:$qArea c:$qCat t:$tType n:${arr.length()} tail:$sample")
 
-                // Build parent map for flat zTree arrays so we can check building ancestry accurately
-                val parentById = HashMap<String, String>(arr.length())
-                for (i in 0 until arr.length()) {
-                    val node = arr.optJSONObject(i) ?: continue
-                    val idStr = node.opt("id")?.toString().orEmpty().trim()
-                    val pIdStr = node.opt("pId")?.toString().orEmpty().trim()
-                    if (idStr.isNotEmpty() && pIdStr.isNotEmpty()) parentById[idStr] = pIdStr
+                // Flatten all nodes (supports both flat zTree arrays and nested children arrays)
+                data class TreeItem(val rawId: String, val pId: String, val name: String, val numId: String)
+                val allNodes = ArrayList<TreeItem>(arr.length())
+                fun collectNodes(nodes: JSONArray, inheritedPid: String) {
+                    for (i in 0 until nodes.length()) {
+                        val o = nodes.optJSONObject(i) ?: continue
+                        val rawId = (o.opt("room_id") ?: o.opt("roomId") ?: o.opt("id"))?.toString().orEmpty().trim()
+                        val pId = o.opt("pId")?.toString().orEmpty().trim().ifBlank { inheritedPid }
+                        val name = o.optString("name", "").trim()
+                        val numId = extractNumericId(rawId)
+                        allNodes.add(TreeItem(rawId, pId, name, numId))
+                        val children = o.optJSONArray("children")
+                        if (children != null && children.length() > 0) {
+                            collectNodes(children, rawId)
+                        }
+                    }
                 }
-                fun isUnderTargetBuilding(nodeId: String, pId: String): Boolean {
-                    if (buildingId.isBlank()) return true
-                    var cur = pId
+                collectNodes(arr, "")
+
+                val parentById = HashMap<String, String>(allNodes.size)
+                val nodeById = HashMap<String, TreeItem>(allNodes.size)
+                for (item in allNodes) {
+                    if (item.rawId.isNotEmpty()) {
+                        nodeById[item.rawId] = item
+                        if (item.pId.isNotEmpty()) parentById[item.rawId] = item.pId
+                    }
+                }
+
+                // Locate self node (baseRoomId) so we know the exact Room ID format & ancestry!
+                val selfNode = allNodes.firstOrNull {
+                    it.numId == baseRoomId && !it.rawId.startsWith("eqpt", ignoreCase = true)
+                }
+                val effectiveBldg = if (selfNode != null) {
+                    // Walk up from selfNode to find its building node (1 '#' like "0101#36")
+                    var cur = selfNode.pId
+                    var foundBldg = compositeBuildingId
+                    var d = 0
+                    while (cur.isNotEmpty() && d < 5) {
+                        if (cur.count { it == '#' } == 1) {
+                            foundBldg = cur
+                            break
+                        }
+                        cur = parentById[cur].orEmpty()
+                        d++
+                    }
+                    foundBldg
+                } else compositeBuildingId
+
+                fun isUnderTargetBuilding(item: TreeItem): Boolean {
+                    if (effectiveBldg.isBlank() && buildingId.isBlank()) return true
+                    var cur = item.pId
                     var depth = 0
                     while (cur.isNotEmpty() && depth < 6) {
-                        if (cur == compositeBuildingId || cur == buildingId || cur.endsWith("#$buildingId")) return true
+                        if (cur == effectiveBldg || cur == compositeBuildingId || cur == buildingId ||
+                            (buildingId.isNotBlank() && cur.endsWith("#$buildingId"))
+                        ) return true
                         cur = parentById[cur].orEmpty()
                         depth++
                     }
-                    return nodeId == compositeBuildingId
+                    return false
                 }
 
-                var bestSameAreaFallback: String? = null
+                // Collect sample of nodes in same building matching room number for diagnostics
+                val peerDiag = mutableListOf<String>()
+                var bestDirectRoom: String? = null
+                var bestParentOfAcEqpt: String? = null
+                var sameAreaFallback: String? = null
 
-                fun scanArray(nodes: JSONArray, insideTargetBuilding: Boolean): String? {
-                    for (i in 0 until nodes.length()) {
-                        val node = nodes.optJSONObject(i) ?: continue
-                        val rawId = (node.opt("room_id") ?: node.opt("roomId") ?: node.opt("id"))?.toString().orEmpty().trim()
-                        val pId = node.opt("pId")?.toString().orEmpty().trim()
-                        val name = node.optString("name", "").trim()
-                        val cleanId = extractNumericId(rawId)
-                        val inBldg = insideTargetBuilding || isUnderTargetBuilding(rawId, pId)
-                        if (cleanId.isNotEmpty() && matchesAcRoom(cleanId, name, targetBase, targetDigits)) {
-                            if (inBldg) return cleanId
-                            if (bestSameAreaFallback == null && (areaId.isBlank() || rawId.startsWith(areaId) || pId.startsWith(areaId))) {
-                                bestSameAreaFallback = cleanId
+                for (item in allNodes) {
+                    val inBldg = isUnderTargetBuilding(item)
+                    val isEqpt = item.rawId.startsWith("eqpt", ignoreCase = true) ||
+                        item.name.contains("电表") || item.name.contains("水表")
+
+                    if (inBldg && matchesRoomToken(item.name, targetBase, targetDigits) && peerDiag.size < 6) {
+                        peerDiag.add("${item.rawId}|p:${item.pId}|${item.name.take(16)}")
+                    }
+
+                    if (!isEqpt && item.numId.isNotEmpty() && item.numId != baseRoomId) {
+                        if (matchesAcRoom(item.numId, item.name, targetBase, targetDigits)) {
+                            if (inBldg && bestDirectRoom == null) {
+                                bestDirectRoom = item.numId
+                            } else if (sameAreaFallback == null) {
+                                sameAreaFallback = item.numId
                             }
                         }
-                        val children = node.optJSONArray("children")
-                        if (children != null && children.length() > 0) {
-                            val childHit = scanArray(children, inBldg)
-                            if (childHit != null) return childHit
+                    } else if (isEqpt && (item.name.contains("空调") || item.name.contains("末端"))) {
+                        // Equipment node belongs to an AC room -> resolve its parent Room node's numeric ID!
+                        val parentRoom = nodeById[item.pId]
+                        val parentRoomId = parentRoom?.numId?.takeIf { it.isNotEmpty() } ?: extractNumericId(item.pId)
+                        if (parentRoomId.isNotEmpty() && parentRoomId != baseRoomId) {
+                            val matchName = matchesRoomToken(item.name, targetBase, targetDigits) ||
+                                (parentRoom != null && matchesRoomToken(parentRoom.name, targetBase, targetDigits))
+                            if (matchName) {
+                                if (inBldg && bestParentOfAcEqpt == null) {
+                                    bestParentOfAcEqpt = parentRoomId
+                                } else if (sameAreaFallback == null) {
+                                    sameAreaFallback = parentRoomId
+                                }
+                            }
                         }
                     }
-                    return null
                 }
 
-                scanArray(arr, false) ?: bestSameAreaFallback
+                val selfDesc = selfNode?.let { "${it.rawId}|p:${it.pId}|${it.name}" } ?: "none"
+                SyncDiagnosticLog.log("ZHNY-AC", "t6 n:${allNodes.size} self:$selfDesc bldg:$effectiveBldg")
+                if (peerDiag.isNotEmpty()) {
+                    SyncDiagnosticLog.log("ZHNY-AC", "peers:${peerDiag.joinToString("; ").take(220)}")
+                }
+                bestDirectRoom ?: bestParentOfAcEqpt ?: sameAreaFallback
             }.getOrNull()
             if (found != null) {
-                SyncDiagnosticLog.log("ZHNY-AC", "matched via tree roomId:$found")
+                SyncDiagnosticLog.log("ZHNY-AC", "matched via t6 roomId:$found")
                 return found
             }
         }
 
-        // Step 3: /se/synthesizeStatement/getsynthesizeStatementDatas
-        // Verified from live log: queryType=4 fuzzySearch=1 returned rows:2 tot:1!
-        // Also try queryType=5 fuzzySearch=1 (equipment-level, returns room_id + room_name + eqpt_name + building_id)
-        // and queryType=3 with composite building ID "$areaId#$buildingId".
+        // Step 3: /se/synthesizeStatement/getsynthesizeStatementDatas fallback
         val year = java.time.LocalDate.now().year.toString()
         val statQueries = buildList {
-            add(Triple(5, "${targetBase}空调", "1"))
             add(Triple(4, "${targetBase}空调", "1"))
-            if (compositeBuildingId.isNotBlank()) {
-                add(Triple(3, compositeBuildingId, "0"))
-            }
             if (targetDigits.isNotEmpty() && targetDigits != targetBase) {
-                add(Triple(5, "${targetDigits}空调", "1"))
                 add(Triple(4, "${targetDigits}空调", "1"))
             }
         }
