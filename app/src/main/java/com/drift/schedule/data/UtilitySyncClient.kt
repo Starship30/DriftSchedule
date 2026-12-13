@@ -708,12 +708,27 @@ class UtilitySyncClient(
             return if (afterHash.isNotEmpty() && afterHash.all { it.isDigit() }) afterHash else ""
         }
 
-        fun matchesAcRoom(candidateId: String, candidateName: String, targetBase: String, targetDigits: String): Boolean {
+        fun matchesAcRoom(
+            candidateId: String,
+            candidateName: String,
+            targetBase: String,
+            targetDigits: String,
+            extraHint: String = ""
+        ): Boolean {
             if (candidateId.isBlank() || candidateId == baseRoomId) return false
-            if (!candidateName.contains("空调") && !candidateName.contains("末端")) return false
+            val combinedHint = "$candidateName $extraHint"
+            if (!combinedHint.contains("空调") && !combinedHint.contains("末端") && !combinedHint.contains("00100BB02")) {
+                return false
+            }
             val candBase = normBase(candidateName)
             if (candBase.equals(targetBase, ignoreCase = true)) return true
             if (targetDigits.isNotEmpty() && digitsOnly(candBase) == targetDigits) return true
+            if (extraHint.isNotBlank() && targetDigits.isNotEmpty()) {
+                val hintDigits = digitsOnly(extraHint)
+                if (hintDigits.contains(targetDigits) && (extraHint.contains("${targetDigits}空调") || extraHint.contains("${targetBase}空调"))) {
+                    return true
+                }
+            }
             return false
         }
 
@@ -746,20 +761,22 @@ class UtilitySyncClient(
         }
         val targetBase = normBase(roomName)
         val targetDigits = digitsOnly(targetBase)
+        val compositeBuildingId = if (areaId.isNotBlank() && buildingId.isNotBlank()) "$areaId#$buildingId" else buildingId
         SyncDiagnosticLog.log("ZHNY-AC", "meta baseId:$baseRoomId area:$areaId bldg:$buildingId fl:$floorVal target:$targetBase")
         if (targetBase.isBlank() && targetDigits.isBlank()) return null
 
-        // Step 2: /se/commonTree/getAreaBuildingRoomEqptTree (verified in payRecordStudentMobile.js & roomTransferApply.js)
-        // Uses AideUtil.SCHOOL_AREA_ID="01" or areaId, with categoryIds="" or "001" (3-digit top-level Elec)
+        // Step 2: /se/commonTree/getAreaBuildingRoomEqptTree
+        // Verified from live log: treeType=4 stops at Building level (id="0110#39", name="1栋"),
+        // while treeType=5 / 6 descend into Rooms & Equipment!
         val treeQueries = buildList {
             if (areaId.isNotBlank()) {
-                add(Triple(areaId, "001", 4))
-                add(Triple(areaId, "", 4))
-                add(Triple(areaId, "001", 3))
-                add(Triple(areaId, "", 3))
+                add(Triple(areaId, "001", 5))
+                add(Triple(areaId, "", 5))
+                add(Triple(areaId, "001", 6))
+                add(Triple(areaId, "", 6))
             }
-            add(Triple("01", "001", 4))
-            add(Triple("01", "", 4))
+            add(Triple("01", "001", 5))
+            add(Triple("01", "", 5))
         }
         for ((qArea, qCat, tType) in treeQueries) {
             val found = runCatching {
@@ -772,8 +789,30 @@ class UtilitySyncClient(
                 )
                 val root = JSONObject(raw)
                 val arr = root.optJSONArray("value") ?: root.optJSONArray("data") ?: return@runCatching null
-                val sample = arr.optJSONObject(0)?.let { "${it.opt("id")}/${it.optString("name", "").take(12)}" }.orEmpty()
-                SyncDiagnosticLog.log("ZHNY-AC", "tree a:$qArea c:$qCat t:$tType n:${arr.length()} s:$sample")
+                val sample = arr.optJSONObject(arr.length() - 1)?.let { "${it.opt("id")}|p:${it.opt("pId")}/${it.optString("name", "").take(12)}" }.orEmpty()
+                SyncDiagnosticLog.log("ZHNY-AC", "tree a:$qArea c:$qCat t:$tType n:${arr.length()} tail:$sample")
+
+                // Build parent map for flat zTree arrays so we can check building ancestry accurately
+                val parentById = HashMap<String, String>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val node = arr.optJSONObject(i) ?: continue
+                    val idStr = node.opt("id")?.toString().orEmpty().trim()
+                    val pIdStr = node.opt("pId")?.toString().orEmpty().trim()
+                    if (idStr.isNotEmpty() && pIdStr.isNotEmpty()) parentById[idStr] = pIdStr
+                }
+                fun isUnderTargetBuilding(nodeId: String, pId: String): Boolean {
+                    if (buildingId.isBlank()) return true
+                    var cur = pId
+                    var depth = 0
+                    while (cur.isNotEmpty() && depth < 6) {
+                        if (cur == compositeBuildingId || cur == buildingId || cur.endsWith("#$buildingId")) return true
+                        cur = parentById[cur].orEmpty()
+                        depth++
+                    }
+                    return nodeId == compositeBuildingId
+                }
+
+                var bestSameAreaFallback: String? = null
 
                 fun scanArray(nodes: JSONArray, insideTargetBuilding: Boolean): String? {
                     for (i in 0 until nodes.length()) {
@@ -782,36 +821,23 @@ class UtilitySyncClient(
                         val pId = node.opt("pId")?.toString().orEmpty().trim()
                         val name = node.optString("name", "").trim()
                         val cleanId = extractNumericId(rawId)
-                        val isBuildingMatch = insideTargetBuilding ||
-                            buildingId.isBlank() ||
-                            pId.contains(buildingId) ||
-                            rawId.contains("building#$buildingId") ||
-                            cleanId == buildingId
-                        if (cleanId.isNotEmpty() && isBuildingMatch && matchesAcRoom(cleanId, name, targetBase, targetDigits)) {
-                            return cleanId
+                        val inBldg = insideTargetBuilding || isUnderTargetBuilding(rawId, pId)
+                        if (cleanId.isNotEmpty() && matchesAcRoom(cleanId, name, targetBase, targetDigits)) {
+                            if (inBldg) return cleanId
+                            if (bestSameAreaFallback == null && (areaId.isBlank() || rawId.startsWith(areaId) || pId.startsWith(areaId))) {
+                                bestSameAreaFallback = cleanId
+                            }
                         }
                         val children = node.optJSONArray("children")
                         if (children != null && children.length() > 0) {
-                            val childHit = scanArray(children, isBuildingMatch)
+                            val childHit = scanArray(children, inBldg)
                             if (childHit != null) return childHit
                         }
                     }
                     return null
                 }
 
-                // Prefer building-scoped match, then fallback to any matching AC room in same area
-                scanArray(arr, false) ?: run {
-                    for (i in 0 until arr.length()) {
-                        val node = arr.optJSONObject(i) ?: continue
-                        val rawId = (node.opt("room_id") ?: node.opt("roomId") ?: node.opt("id"))?.toString().orEmpty().trim()
-                        val name = node.optString("name", "").trim()
-                        val cleanId = extractNumericId(rawId)
-                        if (cleanId.isNotEmpty() && matchesAcRoom(cleanId, name, targetBase, targetDigits)) {
-                            return@run cleanId
-                        }
-                    }
-                    null
-                }
+                scanArray(arr, false) ?: bestSameAreaFallback
             }.getOrNull()
             if (found != null) {
                 SyncDiagnosticLog.log("ZHNY-AC", "matched via tree roomId:$found")
@@ -820,84 +846,69 @@ class UtilitySyncClient(
         }
 
         // Step 3: /se/synthesizeStatement/getsynthesizeStatementDatas
-        // Verified in HAR: categoryIds MUST be 3-digit "001" (电), supports pagination pageNo/pageSize
-        if (buildingId.isNotBlank()) {
-            val year = java.time.LocalDate.now().year.toString()
-            val statQueries = listOf(
-                Triple(3, "building#$buildingId", "0"),
-                Triple(3, "build#$buildingId", "0"),
-                Triple(4, "${targetBase}空调", "1"),
-                Triple(2, "area#$areaId", "0")
-            )
-            for ((qType, qVal, fuzzy) in statQueries) {
-                if (qVal.endsWith("#")) continue
-                val found = runCatching {
-                    val searchJson = "{'areaType':'01','queryType':$qType,'queryValue':'$qVal','categoryIds':'001','dateType':'year','startDate':'$year','endDate':'','quarter':'0','fuzzySearch':'$fuzzy'}"
-                    val queryDataInfo = JSONObject().apply {
-                        put("pageNo", 1)
-                        put("pageSize", 500)
-                        put("sort", "")
-                        put("direction", "desc")
-                        put("searchJson", searchJson)
-                    }.toString()
-                    val form = "queryDataInfo=${URLEncoder.encode(queryDataInfo, "UTF-8")}"
-                    val raw = postZhnyForm(
-                        path = "/se/synthesizeStatement/getsynthesizeStatementDatas",
-                        formBody = form,
-                        scaToken = scaToken,
-                        useWebVpn = useWebVpn
-                    )
-                    val obj = JSONObject(raw)
-                    val rows = obj.optJSONArray("rows") ?: return@runCatching null
-                    SyncDiagnosticLog.log("ZHNY-AC", "stat q:$qType f:$fuzzy rows:${rows.length()} tot:${obj.optInt("total", -1)}")
-                    for (i in 0 until rows.length()) {
-                        val row = rows.optJSONObject(i) ?: continue
-                        val rowBldg = row.opt("building_id")?.toString().orEmpty().trim()
-                        if (buildingId.isNotBlank() && rowBldg.isNotBlank() && rowBldg != buildingId) continue
-                        val rid = row.opt("room_id")?.toString().orEmpty().trim()
-                        val rname = row.optString("room_name", "").ifBlank { row.optString("eqpt_name", "") }.trim()
-                        if (matchesAcRoom(rid, rname, targetBase, targetDigits)) return@runCatching rid
-                    }
-                    null
-                }.getOrNull()
-                if (found != null) {
-                    SyncDiagnosticLog.log("ZHNY-AC", "matched via stat roomId:$found")
-                    return found
-                }
+        // Verified from live log: queryType=4 fuzzySearch=1 returned rows:2 tot:1!
+        // Also try queryType=5 fuzzySearch=1 (equipment-level, returns room_id + room_name + eqpt_name + building_id)
+        // and queryType=3 with composite building ID "$areaId#$buildingId".
+        val year = java.time.LocalDate.now().year.toString()
+        val statQueries = buildList {
+            add(Triple(5, "${targetBase}空调", "1"))
+            add(Triple(4, "${targetBase}空调", "1"))
+            if (compositeBuildingId.isNotBlank()) {
+                add(Triple(3, compositeBuildingId, "0"))
+            }
+            if (targetDigits.isNotEmpty() && targetDigits != targetBase) {
+                add(Triple(5, "${targetDigits}空调", "1"))
+                add(Triple(4, "${targetDigits}空调", "1"))
             }
         }
+        for ((qType, qVal, fuzzy) in statQueries) {
+            val found = runCatching {
+                val searchJson = "{'areaType':'01','queryType':$qType,'queryValue':'$qVal','categoryIds':'001','dateType':'year','startDate':'$year','endDate':'','quarter':'0','fuzzySearch':'$fuzzy'}"
+                val queryDataInfo = JSONObject().apply {
+                    put("pageNo", 1)
+                    put("pageSize", 500)
+                    put("sort", "")
+                    put("direction", "desc")
+                    put("searchJson", searchJson)
+                }.toString()
+                val form = "queryDataInfo=${URLEncoder.encode(queryDataInfo, "UTF-8")}"
+                val raw = postZhnyForm(
+                    path = "/se/synthesizeStatement/getsynthesizeStatementDatas",
+                    formBody = form,
+                    scaToken = scaToken,
+                    useWebVpn = useWebVpn
+                )
+                val obj = JSONObject(raw)
+                val rows = obj.optJSONArray("rows") ?: return@runCatching null
+                val r0 = rows.optJSONObject(0)
+                val sample0 = r0?.let {
+                    "rid:${it.opt("room_id")}|b:${it.opt("building_id")}|a:${it.opt("area_id")}|rn:${it.optString("room_name", "").take(10)}|eq:${it.optString("eqpt_name", "").take(14)}"
+                }.orEmpty()
+                SyncDiagnosticLog.log("ZHNY-AC", "stat q:$qType f:$fuzzy n:${rows.length()} tot:${obj.optInt("total", -1)} r0:$sample0")
 
-        // Step 4: Fallback pay-room queries with empty/zero floor
-        if (buildingId.isNotBlank()) {
-            for (fl in listOf("", "0")) {
-                val found = runCatching {
-                    val body = JSONObject()
-                        .put("b_area", "")
-                        .put("building_id", buildingId)
-                        .put("floor", fl)
-                        .put("isHaveAir", true)
-                        .toString()
-                    val raw = postZhnyJson(
-                        path = "/se/baseInfo/getAllPayRoomInfoByBuildingIdAndBAreaAndFloor",
-                        jsonBody = body,
-                        scaToken = scaToken,
-                        useWebVpn = useWebVpn
-                    )
-                    val obj = JSONObject(raw)
-                    val arr = obj.optJSONArray("value") ?: obj.optJSONArray("data") ?: return@runCatching null
-                    SyncDiagnosticLog.log("ZHNY-AC", "payRoom fl:$fl n:${arr.length()}")
-                    for (i in 0 until arr.length()) {
-                        val o = arr.optJSONObject(i) ?: continue
-                        val rid = (o.opt("room_id") ?: o.opt("roomId"))?.toString().orEmpty().trim()
-                        val rname = o.optString("room_name", "").ifBlank { o.optString("roomName", "") }.trim()
-                        if (matchesAcRoom(rid, rname, targetBase, targetDigits)) return@runCatching rid
+                var fallbackSameArea: String? = null
+                for (i in 0 until rows.length()) {
+                    val row = rows.optJSONObject(i) ?: continue
+                    val rid = extractNumericId(row.opt("room_id")?.toString().orEmpty())
+                    if (rid.isEmpty() || rid == baseRoomId) continue
+                    val rowBldg = row.opt("building_id")?.toString().orEmpty().trim()
+                    val rowArea = row.opt("area_id")?.toString().orEmpty().trim()
+                    val rname = row.optString("room_name", "").trim()
+                    val eqptName = row.optString("eqpt_name", "").trim()
+                    val catHint = "${row.optString("category_name", "")} ${row.optString("category_id", "")} $eqptName"
+                    if (!matchesAcRoom(rid, rname.ifBlank { eqptName }, targetBase, targetDigits, catHint)) continue
+
+                    val exactBldg = buildingId.isBlank() || rowBldg == buildingId || rowBldg == compositeBuildingId
+                    if (exactBldg) return@runCatching rid
+                    if (fallbackSameArea == null && (areaId.isBlank() || rowArea == areaId)) {
+                        fallbackSameArea = rid
                     }
-                    null
-                }.getOrNull()
-                if (found != null) {
-                    SyncDiagnosticLog.log("ZHNY-AC", "matched via payRoom roomId:$found")
-                    return found
                 }
+                fallbackSameArea
+            }.getOrNull()
+            if (found != null) {
+                SyncDiagnosticLog.log("ZHNY-AC", "matched via stat roomId:$found")
+                return found
             }
         }
 
