@@ -104,21 +104,46 @@ class UtilitySyncClient(
         cachedUseWebVpn = false
     }
 
-    private suspend fun ensureZhnySession(): Pair<String, Boolean> {
-        if (cachedScaToken.isNotBlank()) return cachedScaToken to cachedUseWebVpn
+    private suspend fun ensureZhnySession(forceRefresh: Boolean = false): Pair<String, Boolean> {
+        if (!forceRefresh && cachedScaToken.isNotBlank()) return cachedScaToken to cachedUseWebVpn
+        if (forceRefresh) {
+            clearInMemorySession()
+        }
         val idToken = schoolSyncClient.ensureValidIdToken().getOrElse { err ->
             throw IllegalStateException(err.message ?: "请先登录学校账号。")
         }
-        val pair = exchangeScaToken(idToken)
+        val pair = exchangeScaToken(idToken, forceWebVpnRefresh = forceRefresh)
         cachedScaToken = pair.first
         cachedUseWebVpn = pair.second
         return pair
     }
 
+    private fun isSessionRetryableError(err: Throwable): Boolean {
+        if (err is IOException) return true
+        val msg = err.message.orEmpty()
+        return msg.contains("HTTP 302") || msg.contains("HTTP 401") || msg.contains("HTTP 403")
+    }
+
+    private suspend fun postZhnyJsonWithRetry(path: String, jsonBody: String): String {
+        val (scaToken, useWebVpn) = ensureZhnySession(forceRefresh = false)
+        return try {
+            val raw = postZhnyJson(path, jsonBody, scaToken, useWebVpn)
+            if (!raw.trimStart().startsWith("{")) {
+                throw IllegalStateException("智慧能源接口返回非 JSON 响应（可能会话已过期）")
+            }
+            raw
+        } catch (err: Throwable) {
+            val shouldRetry = isSessionRetryableError(err) || err.message.orEmpty().contains("非 JSON")
+            if (!shouldRetry) throw err
+            SyncDiagnosticLog.log("ZHNY", "retry once path=${path.substringAfterLast("/")} reason=${err.message.orEmpty().take(80)}")
+            val (freshToken, freshVpn) = ensureZhnySession(forceRefresh = true)
+            postZhnyJson(path, jsonBody, freshToken, freshVpn)
+        }
+    }
+
     suspend fun fetchPayAreas(): Result<List<Pair<String, String>>> = withContext(Dispatchers.IO) {
         runCatching {
-            val (scaToken, useWebVpn) = ensureZhnySession()
-            val raw = postZhnyJson("/se/baseInfo/getAllPayAreaInfo", "{}", scaToken, useWebVpn)
+            val raw = postZhnyJsonWithRetry("/se/baseInfo/getAllPayAreaInfo", "{}")
             val json = JSONObject(raw)
             if (json.optInt("errcode", 0) != 1) throw IllegalStateException(json.optString("errmsg", "获取区域失败"))
             val arr = json.optJSONArray("value") ?: JSONArray()
@@ -135,9 +160,8 @@ class UtilitySyncClient(
 
     suspend fun fetchPayBuildings(areaId: String): Result<List<Pair<String, String>>> = withContext(Dispatchers.IO) {
         runCatching {
-            val (scaToken, useWebVpn) = ensureZhnySession()
             val body = JSONObject().put("area_id", areaId).toString()
-            val raw = postZhnyJson("/se/baseInfo/getAllPayBuildingInfoByAreaId", body, scaToken, useWebVpn)
+            val raw = postZhnyJsonWithRetry("/se/baseInfo/getAllPayBuildingInfoByAreaId", body)
             val json = JSONObject(raw)
             if (json.optInt("errcode", 0) != 1) throw IllegalStateException(json.optString("errmsg", "获取楼栋失败"))
             val arr = json.optJSONArray("value") ?: JSONArray()
@@ -154,9 +178,8 @@ class UtilitySyncClient(
 
     suspend fun fetchPayFloors(buildingId: String): Result<List<Pair<String, String>>> = withContext(Dispatchers.IO) {
         runCatching {
-            val (scaToken, useWebVpn) = ensureZhnySession()
             val body = JSONObject().put("b_area", "").put("building_id", buildingId).toString()
-            val raw = postZhnyJson("/se/baseInfo/getAllFloorInfoByBuildingIdAndBArea", body, scaToken, useWebVpn)
+            val raw = postZhnyJsonWithRetry("/se/baseInfo/getAllFloorInfoByBuildingIdAndBArea", body)
             val json = JSONObject(raw)
             if (json.optInt("errcode", 0) != 1) throw IllegalStateException(json.optString("errmsg", "获取楼层失败"))
             val arr = json.optJSONArray("value") ?: JSONArray()
@@ -173,7 +196,6 @@ class UtilitySyncClient(
 
     suspend fun fetchPayRooms(buildingId: String, floor: String): Result<List<Pair<String, String>>> = withContext(Dispatchers.IO) {
         runCatching {
-            val (scaToken, useWebVpn) = ensureZhnySession()
             val body = JSONObject()
                 .put("b_area", "")
                 .put("building_id", buildingId)
@@ -191,7 +213,7 @@ class UtilitySyncClient(
             )
             for (ep in endpoints) {
                 runCatching {
-                    val raw = postZhnyJson(ep, body, scaToken, useWebVpn)
+                    val raw = postZhnyJsonWithRetry(ep, body)
                     val json = JSONObject(raw)
                     if (json.optInt("errcode", 0) == 1) {
                         val arr = json.optJSONArray("value") ?: json.optJSONArray("data") ?: JSONArray()
@@ -208,6 +230,8 @@ class UtilitySyncClient(
                     } else {
                         lastError = json.optString("errmsg", "获取宿舍失败")
                     }
+                }.onFailure { err ->
+                    lastError = err.message ?: lastError
                 }
             }
 
@@ -526,22 +550,26 @@ class UtilitySyncClient(
         )
     }
 
-    private fun exchangeScaToken(idToken: String): Pair<String, Boolean> {
+    private fun exchangeScaToken(idToken: String, forceWebVpnRefresh: Boolean = false): Pair<String, Boolean> {
         val serviceEncoded = URLEncoder.encode(ZHNY_SSO_SERVICE, "UTF-8")
         val casEntryUrl = "$CAS_HOST/cas/login?idToken=${URLEncoder.encode(idToken, "UTF-8")}&service=$serviceEncoded"
+        val vpnServiceEncoded = URLEncoder.encode(WEBVPN_ZHNY_SSO_SERVICE, "UTF-8")
+        val vpnCasEntryUrl = "$CAS_HOST/cas/login?idToken=${URLEncoder.encode(idToken, "UTF-8")}&service=$vpnServiceEncoded"
         var currentUrl = casEntryUrl
         var scaToken = ""
         var jsessionId = ""
         var useWebVpn = false
         var retriedWebVpn = false
+        var pendingForceVpnRefresh = forceWebVpnRefresh
 
         var hop = 0
         var keepGoing = true
         while (hop < 10 && keepGoing) {
             if (currentUrl.startsWith(WEBVPN_HOST)) {
                 useWebVpn = true
-                if (!credentialStore.hasWebVpnSession()) {
-                    schoolSyncClient.ensureWebVpnCookie(idToken, forceRefresh = false)
+                if (pendingForceVpnRefresh || !credentialStore.hasWebVpnSession()) {
+                    schoolSyncClient.ensureWebVpnCookie(idToken, forceRefresh = pendingForceVpnRefresh)
+                    pendingForceVpnRefresh = false
                 }
             }
             val reqBuilder = Request.Builder()
@@ -562,7 +590,23 @@ class UtilitySyncClient(
                 reqBuilder.header("Cookie", cookieParts.joinToString("; "))
             }
 
-            client.newCall(reqBuilder.build()).execute().use { resp ->
+            val callResult = runCatching { client.newCall(reqBuilder.build()).execute() }
+            if (callResult.isFailure) {
+                val err = callResult.exceptionOrNull()
+                if (!retriedWebVpn) {
+                    retriedWebVpn = true
+                    useWebVpn = true
+                    pendingForceVpnRefresh = false
+                    SyncDiagnosticLog.log("ZHNY", "hop=$hop direct failed (${err?.javaClass?.simpleName}), fallback WebVPN once")
+                    schoolSyncClient.ensureWebVpnCookie(idToken, forceRefresh = true)
+                    currentUrl = vpnCasEntryUrl
+                    hop++
+                    continue
+                }
+                throw (err ?: IllegalStateException("智慧能源网络连接失败"))
+            }
+
+            callResult.getOrThrow().use { resp ->
                 val setCookies = resp.headers("Set-Cookie")
                 val foundSca = extractCookieValue(setCookies, "sca.token")
                 if (foundSca.isNotBlank()) scaToken = foundSca
@@ -599,8 +643,9 @@ class UtilitySyncClient(
                     if (nextUrl.startsWith("$WEBVPN_HOST/login") && !retriedWebVpn) {
                         retriedWebVpn = true
                         useWebVpn = true
+                        pendingForceVpnRefresh = false
                         schoolSyncClient.ensureWebVpnCookie(idToken, forceRefresh = true)
-                        currentUrl = casEntryUrl
+                        currentUrl = vpnCasEntryUrl
                     } else {
                         currentUrl = nextUrl
                     }
@@ -1072,6 +1117,8 @@ class UtilitySyncClient(
             "$WEBVPN_HOST/https/77726476706e69737468656265737421eaff4f8569387b447d468ca88d1b203b"
         private const val ZHNY_SSO_SERVICE =
             "https://zhny.hstc.edu.cn/hssfcas/sso/mlogin.jsp?targetUrl={base64}aHR0cHM6Ly96aG55LmhzdGMuZWR1LmNuL2hzc2ZjYXMvc3NvL2luZGV4LmpzcA=="
+        private const val WEBVPN_ZHNY_SSO_SERVICE =
+            "$WEBVPN_ZHNY_PREFIX/hssfcas/sso/mlogin.jsp?targetUrl={base64}aHR0cHM6Ly96aG55LmhzdGMuZWR1LmNuL2hzc2ZjYXMvc3NvL2luZGV4LmpzcA=="
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
